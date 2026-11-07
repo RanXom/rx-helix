@@ -607,6 +607,7 @@ fn new_file(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> an
         return Ok(());
     }
 
+    cx.editor.dashboard = false;
     cx.editor.new_file(Action::Replace);
 
     Ok(())
@@ -4188,9 +4189,6 @@ pub(super) fn command_mode(cx: &mut Context) {
         complete_command_line,
         move |cx: &mut compositor::Context, input: &str, event: PromptEvent| {
             cx.editor.selected_register = register;
-            if event == PromptEvent::Validate {
-                cx.editor.dashboard = false;
-            }
             let res = execute_command_line(cx, input, event);
             cx.editor.selected_register = None;
             if let Err(err) = res {
