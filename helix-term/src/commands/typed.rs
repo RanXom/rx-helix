@@ -4188,6 +4188,9 @@ pub(super) fn command_mode(cx: &mut Context) {
         complete_command_line,
         move |cx: &mut compositor::Context, input: &str, event: PromptEvent| {
             cx.editor.selected_register = register;
+            if event == PromptEvent::Validate {
+                cx.editor.dashboard = false;
+            }
             let res = execute_command_line(cx, input, event);
             cx.editor.selected_register = None;
             if let Err(err) = res {
