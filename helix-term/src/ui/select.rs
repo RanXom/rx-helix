@@ -84,8 +84,8 @@ impl<T: Item> Component for Select<T> {
         let message_box_height = (message_height + 2).min(area.height.saturating_sub(menu_height));
         let height = message_box_height + menu_height;
         let area = Rect {
-            x: (area.width / 2) - width / 2,
-            y: (area.height / 2) - height / 2,
+            x: (area.width / 2).saturating_sub(width / 2),
+            y: (area.height / 2).saturating_sub(height / 2),
             width,
             height,
         };
