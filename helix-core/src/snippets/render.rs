@@ -21,7 +21,7 @@ pub enum TabstopKind {
     Transform(Arc<Transform>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tabstop {
     pub ranges: SmallVec<[Range; 1]>,
     pub parent: Option<TabstopIdx>,
@@ -58,7 +58,7 @@ impl Tabstop {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderedSnippet {
     pub tabstops: Vec<Tabstop>,
     pub ranges: Vec<Range>,
@@ -290,6 +290,9 @@ impl SnippetRender<'_> {
             }
             elaborate::TabstopKind::Choice { choices } if !choices.is_empty() => {
                 let first = choices[0].clone();
+                // Choices can begin or end with meaningful whitespace (task
+                // checkboxes are a common example), so do not run them through
+                // indentation normalization.
                 self.push_str(&first, false);
                 self.off
             }
@@ -305,6 +308,7 @@ mod tests {
 
     use crate::snippets::render::Tabstop;
     use crate::snippets::{Snippet, SnippetRenderCtx};
+    use crate::Tendril;
 
     use super::TabstopKind;
 
@@ -356,6 +360,28 @@ mod tests {
             rendered_text.chars().count()
         );
         assert_eq!(rendered_snippet.ranges.last().unwrap().start, 0)
+    }
+
+    #[test]
+    fn choice_renders_first_option() {
+        assert_snippet(
+            "a${1|b,c|}d",
+            "abd",
+            &[
+                Tabstop {
+                    ranges: vec![Range { start: 1, end: 2 }].into(),
+                    parent: None,
+                    kind: TabstopKind::Choice {
+                        choices: vec![Tendril::from("b"), Tendril::from("c")].into(),
+                    },
+                },
+                Tabstop {
+                    ranges: vec![Range { start: 3, end: 3 }].into(),
+                    parent: None,
+                    kind: TabstopKind::Empty,
+                },
+            ],
+        );
     }
 
     #[test]

@@ -247,9 +247,11 @@ impl Completion {
                                 command,
                             )
                         }
-                        CompletionItem::Other(core::CompletionItem { transaction, .. }) => {
-                            (transaction, None, None, None)
-                        }
+                        CompletionItem::Other(core::CompletionItem {
+                            transaction,
+                            snippet,
+                            ..
+                        }) => (transaction, None, snippet, None),
                     };
 
                     let original = doc.text().clone();
