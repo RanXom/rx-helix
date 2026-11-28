@@ -4,7 +4,8 @@ name: Sync upstream
 #   * fast-forwards `master` to upstream/master (pure mirror)
 #   * rebases `main` (all custom commits) onto it
 #   * only pushes `main` after `cargo check` passes
-#   * opens an issue when a conflict or check failure needs a human
+#   * writes the conflict/check details to the run summary when a human is
+#     needed (issue creation is skipped while repository issues are disabled)
 #
 # Scheduled workflows only run from the repository's default branch, which is
 # `main`. Push credentials for the default token never trigger other
@@ -45,38 +46,120 @@ jobs:
           toolchain: "1.90.0"
           cache-key: sync-upstream
 
-      - name: Fast-forward mirror and rebase patches
+      - name: Fast-forward mirror
         shell: bash
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git remote add upstream "$UPSTREAM_URL"
+          git remote add upstream "$UPSTREAM_URL" 2>/dev/null || git remote set-url upstream "$UPSTREAM_URL"
           git fetch upstream --prune --no-tags
           git fetch origin --prune
 
           git switch "$MIRROR"
-          git merge-base --is-ancestor "$MIRROR" "upstream/$MIRROR"
+          if ! git merge-base --is-ancestor "$MIRROR" "upstream/$MIRROR"; then
+            echo "::error::$MIRROR has commits that upstream/$MIRROR does not; refusing to rewrite the mirror"
+            exit 1
+          fi
           git merge --ff-only "upstream/$MIRROR"
           git push origin "$MIRROR"
 
+      - name: Rebase fork onto mirror
+        id: rebase
+        shell: bash
+        run: |
+          set -euo pipefail
           git switch -C "$FORK" "origin/$FORK"
-          previous=$(git rev-parse HEAD)
-          git rebase "$MIRROR"
+          base=$(git rev-parse HEAD)
 
-          if [ "$(git rev-parse HEAD)" = "$previous" ]; then
-            echo "### Already up to date" >> "$GITHUB_STEP_SUMMARY"
+          if git rebase "$MIRROR"; then
+            if [ "$(git rev-parse HEAD)" = "$base" ]; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              echo "### Already up to date" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
 
-          echo "### Checking rebased tree" >> "$GITHUB_STEP_SUMMARY"
-          if ! HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo check -p helix-term --quiet; then
-            git reset --hard "$previous"
-            echo "cargo check failed; \`$FORK\` left at $previous" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
+          stopped=$(git log --oneline -1 REBASE_HEAD 2>/dev/null || echo "unknown commit")
+          {
+            echo "### Rebase conflict"
+            echo
+            echo "\`$MIRROR\` is updated, \`$FORK\` is untouched. git stopped at:"
+            echo
+            echo '```'
+            echo "$stopped"
+            echo '```'
+            echo
+            echo "Conflicted files:"
+            echo
+            echo '```'
+            git diff --name-only --diff-filter=U
+            echo '```'
+            echo
+            echo "Upstream commits that landed since the fork was last synced:"
+            echo
+            echo '```'
+            git log --oneline -25 "$base..$MIRROR"
+            echo '```'
+            echo
+            echo "To fix locally:"
+            echo
+            echo '```sh'
+            echo "git fetch upstream"
+            echo "git switch $FORK"
+            echo "git rebase $MIRROR"
+            echo "# resolve, then:"
+            echo "HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo check -p helix-term"
+            echo "git push --force-with-lease origin $FORK"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Check rebased tree
+        if: steps.rebase.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if output=$(HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo check -p helix-term --quiet 2>&1); then
+            echo "### Checking rebased tree" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
+          head=$(git rev-parse --short HEAD)
+          git reset --hard "origin/$FORK"
+          {
+            echo "### cargo check failed on the rebased tree"
+            echo
+            echo "\`$FORK\` was left at \`$(git rev-parse --short origin/$FORK)\`;"
+            echo "the rebased tree ($head) did not compile, so the conflict resolution needs a source fix."
+            echo
+            echo "<details><summary>cargo check output (last 80 lines)</summary>"
+            echo
+            echo '```'
+            printf '%s\n' "$output" | tail -80
+            echo '```'
+            echo
+            echo "</details>"
+            echo
+            echo "Reproduce with:"
+            echo
+            echo '```sh'
+            echo "git fetch upstream origin"
+            echo "git switch $FORK"
+            echo "git rebase $MIRROR"
+            echo "HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo check -p helix-term"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Push rebased fork
+        if: steps.rebase.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
           git push --force-with-lease origin "$FORK"
           echo "Rebased \`$FORK\` onto \`$MIRROR\` at $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
@@ -86,26 +169,45 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Sync failed
+
+          $run_url
+
+          \`$MIRROR\` is up to date with upstream; \`$FORK\` was left untouched.
+          The failed step above has the conflicting files, the commit git stopped at,
+          and the commands to finish the sync by hand.
+          EOF
+
           title="Upstream sync needs attention"
-          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq 'length')
-          if [ "$existing" -gt 0 ]; then
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_issues 2>/dev/null)" != "true" ]; then
+            echo "Issues are disabled (or not readable) on $GITHUB_REPOSITORY; the run summary is the report."
+            exit 0
+          fi
+
+          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq 'length' 2>/dev/null || echo 0)
+          if [ "${existing:-0}" -gt 0 ]; then
             echo "An open issue already exists."
             exit 0
           fi
+
           gh issue create --title "$title" --body "$(cat <<EOF
-          [Sync run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) could not update the fork automatically.
+          [Sync run]($run_url) could not update the fork automatically.
 
           Most likely a rebase conflict or a \`cargo check\` failure caused by upstream changes.
-          \`master\` may already be updated; \`main\` was left untouched.
+          The run summary lists the conflicting files and the commit git stopped at.
+          \`$MIRROR\` may already be updated; \`$FORK\` was left untouched.
 
           \`\`\`sh
           git fetch upstream
-          git switch main
-          git rebase master
+          git switch $FORK
+          git rebase $MIRROR
           # resolve, then:
           HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 cargo check -p helix-term
-          git push --force-with-lease origin main
+          git push --force-with-lease origin $FORK
           \`\`\`
           EOF
           )"
