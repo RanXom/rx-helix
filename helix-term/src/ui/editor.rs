@@ -176,6 +176,10 @@ impl EditorView {
             overlays.push(overlay);
         }
 
+        if let Some(overlay) = Self::doc_man_highlights(doc, theme) {
+            overlays.push(overlay);
+        }
+
         Self::doc_diagnostics_highlights_into(doc, theme, &mut overlays);
 
         if is_focused {
@@ -568,6 +572,117 @@ impl EditorView {
                 ranges: error_vec,
             },
         ]);
+    }
+
+    /// Structural highlighting for rendered man pages: title, section
+    /// headings, NAME entries, option flags, list bullets, and URLs.
+    pub fn doc_man_highlights(doc: &Document, theme: &Theme) -> Option<OverlayHighlights> {
+        if !doc.man_page {
+            return None;
+        }
+
+        let heading = theme
+            .find_highlight_exact("markup.heading")
+            .or_else(|| theme.find_highlight_exact("ui.text.focus"))
+            .or_else(|| theme.find_highlight_exact("ui.text"))?;
+        let bold = theme.find_highlight_exact("markup.bold").unwrap_or(heading);
+        let list = theme.find_highlight_exact("markup.list").unwrap_or(heading);
+        let link = theme
+            .find_highlight_exact("markup.link.url")
+            .or_else(|| theme.find_highlight_exact("markup.link"))
+            .unwrap_or(heading);
+        let text = doc.text().slice(..);
+        let mut highlights: Vec<(helix_core::syntax::Highlight, ops::Range<usize>)> = Vec::new();
+        let mut in_name = false;
+
+        for (line_idx, line) in text.lines().enumerate() {
+            let line = String::from(line);
+            let chars: Vec<char> = line.chars().collect();
+            let trimmed_len = chars
+                .iter()
+                .rposition(|c| !c.is_whitespace())
+                .map_or(0, |idx| idx + 1);
+            if trimmed_len == 0 {
+                continue;
+            }
+            let first = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+            let line_start = text.line_to_char(line_idx);
+            let mut add = |start: usize, end: usize, style| {
+                if start < end {
+                    highlights.push((style, line_start + start..line_start + end));
+                }
+            };
+
+            // The title line and footer bracket the page.
+            if line_idx == 0 {
+                add(0, trimmed_len, heading);
+                continue;
+            }
+
+            let has_alpha = chars[..trimmed_len].iter().any(|c| c.is_alphabetic());
+            let is_heading = first == 0
+                && has_alpha
+                && chars[..trimmed_len]
+                    .iter()
+                    .all(|c| !c.is_alphabetic() || c.is_ascii_uppercase());
+            if is_heading {
+                in_name = line.trim() == "NAME";
+                add(0, trimmed_len, heading);
+                continue;
+            }
+
+            if in_name {
+                if let Some(sep) = line.find(" - ") {
+                    add(0, sep, bold);
+                }
+            }
+
+            // List bullets and option flags.
+            if first < trimmed_len {
+                let c = chars[first];
+                let next = chars.get(first + 1).copied();
+                if matches!(c, '-' | '*' | '+') && next.is_some_and(char::is_whitespace) {
+                    add(first, first + 1, list);
+                } else if c == '-' && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    let mut end = first;
+                    while end < trimmed_len && !chars[end].is_whitespace() && chars[end] != ',' {
+                        end += 1;
+                    }
+                    add(first, end, bold);
+                }
+            }
+
+            // URLs (SEE ALSO, reporting bugs, ...).
+            let mut search = 0;
+            while let Some(rel) = line[search..].find("http") {
+                let start = search + rel;
+                let at_start = start == 0 || chars[start - 1].is_whitespace();
+                let rest = &line[start..];
+                if at_start && (rest.starts_with("http://") || rest.starts_with("https://")) {
+                    let end = line[start..]
+                        .find(char::is_whitespace)
+                        .map_or(trimmed_len, |rel| start + rel);
+                    add(start, end, link);
+                }
+                search = start + 4;
+            }
+        }
+
+        if highlights.is_empty() {
+            return None;
+        }
+        highlights.sort_by_key(|(_, range)| range.start);
+        let mut filtered = Vec::with_capacity(highlights.len());
+        let mut last_end = 0;
+        for (style, range) in highlights {
+            if range.start >= last_end && range.end <= text.len_chars() {
+                last_end = range.end;
+                filtered.push((style, range));
+            }
+        }
+        Some(OverlayHighlights::Heterogenous {
+            highlights: filtered,
+        })
     }
 
     pub fn doc_document_highlights(

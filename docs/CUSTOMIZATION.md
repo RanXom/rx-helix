@@ -63,27 +63,35 @@ Long paths scroll horizontally while keeping the cursor visible; Esc cancels.
 
 ## Man pages
 
-`:man <page>` renders a man page in a read-only horizontal split. The output is
-captured from `man`, stripped of backspace overstrikes and ANSI escapes, and
-cached under the Helix cache directory (`man/<page>.txt`) so the split has a
-stable buffer name. `MANWIDTH` follows `editor.text-width`.
+`:man <page>` renders a man page in a read-only buffer in the current view
+(the previous buffer stays open in the bufferline). The output is captured from
+`man`, stripped of backspace overstrikes and ANSI escapes, and cached under the
+Helix cache directory (`man/<page>.txt`) so the buffer has a stable name.
+`MANWIDTH` follows `editor.text-width`.
 
 ```vim
 :man ls
 :man 3 printf
 ```
 
+Man page buffers are strictly read-only: insert/select modes are refused, text
+edits are rejected, and `:w` is disabled. Switching to another buffer restores
+normal editing.
+
 For a prompt prefilled with the word under the cursor, bind the `man_page`
-command:
+command; for a searchable list of every page with its section and description,
+bind `man_picker`:
 
 ```toml
 [keys.normal.space]
 K = "man_page"
+M = "man_picker"
 ```
 
 Press the key, adjust the page name if needed, and press Enter. The page opens
-in a split and the statusline shows `[readonly]`; close it with `:buffer-close`
-(or `<space>x` in this configuration).
+in the current view, headings/options/URLs are colorized, and the statusline
+shows `[readonly]`; close it with `:buffer-close` (or `<space>x` in this
+configuration).
 
 ## Statusline
 

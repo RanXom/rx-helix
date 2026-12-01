@@ -409,7 +409,8 @@ impl MappableCommand {
         file_picker_in_current_buffer_directory, "Open file picker at current buffer's directory",
         file_picker_in_current_directory, "Open file picker at current working directory",
         create_file, "Create a new file from a path prompt",
-        man_page, "Open a man page in a split",
+        man_page, "Open a man page",
+        man_picker, "Browse and open man pages",
         file_explorer, "Open file explorer in workspace root",
         file_explorer_in_current_buffer_directory, "Open file explorer at current buffer's directory",
         file_explorer_in_current_directory, "Open file explorer at current working directory",
@@ -3140,13 +3141,20 @@ fn ensure_selections_forward(cx: &mut Context) {
     doc.set_selection(view.id, selection);
 }
 
-fn enter_insert_mode(cx: &mut Context) {
+fn enter_insert_mode(cx: &mut Context) -> bool {
+    if current_ref!(cx.editor).1.man_page {
+        cx.editor.set_error("man pages are read-only");
+        return false;
+    }
     cx.editor.mode = Mode::Insert;
+    true
 }
 
 // inserts at the start of each selection
 fn insert_mode(cx: &mut Context) {
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let (view, doc) = current!(cx.editor);
 
     log::trace!(
@@ -3165,7 +3173,9 @@ fn insert_mode(cx: &mut Context) {
 
 // inserts at the end of each selection
 fn append_mode(cx: &mut Context) {
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let (view, doc) = current!(cx.editor);
     doc.restore_cursor = true;
     let text = doc.text().slice(..);
@@ -3290,7 +3300,7 @@ fn man_page(cx: &mut Context) {
             if event != PromptEvent::Validate {
                 return;
             }
-            if let Err(err) = open_man_page(cx, input) {
+            if let Err(err) = open_man_page(cx.editor, input) {
                 cx.editor.set_error(format!("man: {err}"));
             }
         },
@@ -3298,6 +3308,77 @@ fn man_page(cx: &mut Context) {
     .floating("Man Page")
     .with_line(word, cx.editor);
     cx.push_layer(Box::new(prompt));
+}
+
+#[derive(Clone)]
+struct ManPage {
+    name: String,
+    section: String,
+    description: String,
+}
+
+fn man_picker(cx: &mut Context) {
+    let pages = load_man_pages();
+    if pages.is_empty() {
+        cx.editor.set_error("man: no man pages found");
+        return;
+    }
+
+    let columns = [
+        PickerColumn::new("page", |page: &ManPage, _| {
+            format!("{}({})", page.name, page.section).into()
+        }),
+        PickerColumn::new("description", |page: &ManPage, _| {
+            page.description.clone().into()
+        }),
+    ];
+    let picker = Picker::new(columns, 0, pages, (), |cx, page, _action| {
+        let spec = format!("{} {}", page.section, page.name);
+        if let Err(err) = open_man_page(cx.editor, &spec) {
+            cx.editor.set_error(format!("man: {err}"));
+        }
+    })
+    .with_centered_title("Man Pages")
+    .with_help("<CR> open");
+    cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// List man pages from the `man -k` (apropos) index.
+fn load_man_pages() -> Vec<ManPage> {
+    let output = std::process::Command::new("man")
+        .args(["-k", "."])
+        .env("MANPAGER", "cat")
+        .env("PAGER", "cat")
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pages = Vec::new();
+    for line in text.lines() {
+        let Some(open) = line.find(" (") else {
+            continue;
+        };
+        let Some(close_rel) = line[open + 2..].find(')') else {
+            continue;
+        };
+        let close = open + 2 + close_rel;
+        let name = line[..open].trim();
+        let section = line[open + 2..close].trim();
+        let description = line[close + 1..].trim().trim_start_matches('-').trim();
+        if name.is_empty() || section.is_empty() {
+            continue;
+        }
+        pages.push(ManPage {
+            name: name.to_string(),
+            section: section.to_string(),
+            description: description.to_string(),
+        });
+    }
+    pages
 }
 
 /// Characters allowed in a man page name (name(1), git-commit, printf, ...).
@@ -3362,7 +3443,7 @@ fn clean_man_output(bytes: &[u8]) -> String {
     out
 }
 
-fn open_man_page(cx: &mut compositor::Context, input: &str) -> anyhow::Result<()> {
+fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
     let page = input.trim();
     if page.is_empty() {
         bail!("page name is required");
@@ -3370,7 +3451,7 @@ fn open_man_page(cx: &mut compositor::Context, input: &str) -> anyhow::Result<()
 
     let mut command = std::process::Command::new("man");
     command.env("MANPAGER", "cat").env("PAGER", "cat");
-    let width = cx.editor.config().text_width;
+    let width = editor.config().text_width;
     if width > 0 {
         command.env("MANWIDTH", width.to_string());
     }
@@ -3400,17 +3481,26 @@ fn open_man_page(cx: &mut compositor::Context, input: &str) -> anyhow::Result<()
     let path = dir.join(format!("{}.txt", sanitize_man_name(page)));
     std::fs::write(&path, &text)?;
 
-    let was_open = cx.editor.document_id_by_path(&path).is_some();
-    cx.editor.open(&path, Action::HorizontalSplit)?;
-    let (view, doc) = current!(cx.editor);
+    let was_open = editor.document_id_by_path(&path).is_some();
+    editor.open(&path, Action::Replace)?;
+    let (view, doc) = current!(editor);
     if was_open {
         let len = doc.text().len_chars();
         let transaction =
             Transaction::change(doc.text(), std::iter::once((0, len, Some(text.into()))));
+        // Replacing the contents of an already open man buffer must bypass
+        // the read-only guard for this one transaction.
+        let was_man_page = doc.man_page;
+        doc.man_page = false;
         doc.apply(&transaction, view.id);
+        doc.append_changes_to_history(view);
+        doc.reset_modified();
+        doc.man_page = was_man_page;
     }
+    doc.man_page = true;
     doc.readonly = true;
     doc.set_selection(view.id, Selection::point(0));
+    editor.mode = Mode::Normal;
     align_view(doc, view, Align::Top);
     Ok(())
 }
@@ -3890,7 +3980,9 @@ fn insert_at_line_end(cx: &mut Context) {
 // If the line is not empty, move the cursor to the specified fallback position.
 fn insert_with_indent(cx: &mut Context, cursor_fallback: IndentFallbackPos) {
     let was_select_mode = cx.editor.mode == Mode::Select;
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
 
     let (view, doc) = current!(cx.editor);
     let loader = cx.editor.syn_loader.load();
@@ -4070,7 +4162,9 @@ fn continued_line_comment_token<'a>(
 
 fn open(cx: &mut Context, open: Open, comment_continuation: CommentContinuation) {
     let count = cx.count();
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let config = cx.editor.config();
     let (view, doc) = current!(cx.editor);
     let loader = cx.editor.syn_loader.load();
@@ -4335,6 +4429,10 @@ fn goto_last_modified_file(cx: &mut Context) {
 }
 
 fn select_mode(cx: &mut Context) {
+    if current_ref!(cx.editor).1.man_page {
+        cx.editor.set_error("man pages are read-only");
+        return;
+    }
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
 

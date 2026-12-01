@@ -214,6 +214,8 @@ pub struct Document {
     pub focused_at: std::time::Instant,
 
     pub readonly: bool,
+    /// Man page buffers are strictly read-only: no edits, no insert/select mode.
+    pub man_page: bool,
 
     pub previous_diagnostic_ids: HashMap<LanguageServerId, String>,
 
@@ -784,6 +786,7 @@ impl Document {
             version_control_head: None,
             focused_at: std::time::Instant::now(),
             readonly: false,
+            man_page: false,
             jump_labels: HashMap::new(),
             document_highlights: HashMap::new(),
             code_action_hints: HashSet::new(),
@@ -1053,6 +1056,9 @@ impl Document {
         impl Future<Output = Result<DocumentSavedEvent, anyhow::Error>> + 'static + Send,
         anyhow::Error,
     > {
+        if self.man_page {
+            bail!("man page buffers are read-only");
+        }
         log::debug!(
             "submitting save of doc '{:?}'",
             self.path().map(|path| path.to_string_lossy())
@@ -1518,6 +1524,11 @@ impl Document {
 
         let old_doc = self.text().clone();
         let changes = transaction.changes();
+        // Man page buffers only change when the command replaces their
+        // contents (which clears this flag first); user edits are refused.
+        if self.man_page && !changes.is_empty() {
+            return false;
+        }
         if !changes.apply(&mut self.text) {
             return false;
         }

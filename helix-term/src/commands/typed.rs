@@ -2176,7 +2176,7 @@ fn man(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::
     if args.is_empty() {
         bail!("usage: :man <page>");
     }
-    super::open_man_page(cx, &args.join(" "))
+    super::open_man_page(cx.editor, &args.join(" "))
 }
 
 fn tutor(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
@@ -3801,7 +3801,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "man",
         aliases: &[],
-        doc: "Open a man page in a read-only split.",
+        doc: "Open a man page in a read-only buffer.",
         fun: man,
         completer: CommandCompleter::none(),
         signature: Signature {
