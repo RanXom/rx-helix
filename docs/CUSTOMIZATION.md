@@ -67,7 +67,8 @@ Long paths scroll horizontally while keeping the cursor visible; Esc cancels.
 (the previous buffer stays open in the bufferline). The output is captured from
 `man`, stripped of backspace overstrikes and ANSI escapes, and cached under the
 Helix cache directory (`man/<page>.txt`) so the buffer has a stable name.
-`MANWIDTH` follows `editor.text-width`.
+The page is rendered wide and the `man` language enables soft wrap, so prose
+fills the view width and reflows when the window is resized.
 
 ```vim
 :man ls

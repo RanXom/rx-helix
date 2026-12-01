@@ -3440,7 +3440,23 @@ fn clean_man_output(bytes: &[u8]) -> String {
             _ => out.push(c),
         }
     }
-    out
+
+    // The formatted output is generated with a very wide MANWIDTH so prose
+    // can soft-wrap responsively; the groff header and footer are laid out
+    // across that width, so collapse their padding runs.
+    let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
+    if let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) {
+        lines[first] = lines[first]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    if let Some(last) = lines.iter().rposition(|line| !line.trim().is_empty()) {
+        if last != 0 {
+            lines[last] = lines[last].split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
+    lines.join("\n")
 }
 
 fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
@@ -3449,18 +3465,48 @@ fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
         bail!("page name is required");
     }
 
+    // Render wide so paragraphs become single lines; the man language uses
+    // soft-wrap, so the buffer adapts to the view width and window resizes.
+    let wide_width = "1000";
     let mut command = std::process::Command::new("man");
-    command.env("MANPAGER", "cat").env("PAGER", "cat");
-    let width = editor.config().text_width;
-    if width > 0 {
-        command.env("MANWIDTH", width.to_string());
-    }
+    command
+        .env("MANPAGER", "cat")
+        .env("PAGER", "cat")
+        .env("MANWIDTH", wide_width)
+        .args(["--no-hyphenation", "--no-justification"]);
     for arg in page.split_whitespace() {
         command.arg(arg);
     }
-    let output = command
+    let mut output = command
         .output()
         .with_context(|| format!("running `man {page}`"))?;
+    if !output.status.success() {
+        // BSD/mandoc man does not accept the groff flags; fall back to the
+        // traditional page width.
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        let unknown_option = [
+            "unknown option",
+            "invalid option",
+            "unrecognized option",
+            "illegal option",
+        ]
+        .iter()
+        .any(|needle| stderr.contains(needle));
+        if unknown_option {
+            let mut fallback = std::process::Command::new("man");
+            fallback.env("MANPAGER", "cat").env("PAGER", "cat");
+            let width = editor.config().text_width;
+            if width > 0 {
+                fallback.env("MANWIDTH", width.to_string());
+            }
+            for arg in page.split_whitespace() {
+                fallback.arg(arg);
+            }
+            output = fallback
+                .output()
+                .with_context(|| format!("running `man {page}`"))?;
+        }
+    }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = stderr
@@ -3499,6 +3545,10 @@ fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
     }
     doc.man_page = true;
     doc.readonly = true;
+    let loader = editor.syn_loader.load();
+    if let Err(err) = doc.set_language_by_language_id("man", &loader) {
+        log::debug!("man: cannot set the man language: {err}");
+    }
     doc.set_selection(view.id, Selection::point(0));
     editor.mode = Mode::Normal;
     align_view(doc, view, Align::Top);
