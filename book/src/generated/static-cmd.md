@@ -100,6 +100,9 @@
 | `file_picker` | Open file picker | normal: `` <space>f ``, select: `` <space>f `` |
 | `file_picker_in_current_buffer_directory` | Open file picker at current buffer's directory |  |
 | `file_picker_in_current_directory` | Open file picker at current working directory | normal: `` <space>F ``, select: `` <space>F `` |
+| `create_file` | Create a new file from a path prompt |  |
+| `man_page` | Open a man page |  |
+| `man_picker` | Browse and open man pages |  |
 | `file_explorer` | Open file explorer in workspace root | normal: `` <space>e ``, select: `` <space>e `` |
 | `file_explorer_in_current_buffer_directory` | Open file explorer at current buffer's directory | normal: `` <space>. ``, select: `` <space>. `` |
 | `file_explorer_in_current_directory` | Open file explorer at current working directory |  |
@@ -173,7 +176,8 @@
 | `extend_to_line_end_newline` | Extend to line end |  |
 | `signature_help` | Show signature help |  |
 | `smart_tab` | Insert tab if all cursors have all whitespace to their left; otherwise, run a separate command. | insert: `` <tab> `` |
-| `insert_tab` | Insert tab char | insert: `` <S-tab> `` |
+| `smart_backtab` | Go to the previous snippet tabstop, or insert a tab when no snippet is active. | insert: `` <S-tab> `` |
+| `insert_tab` | Insert tab char |  |
 | `insert_newline` | Insert newline char | insert: `` <C-j> ``, `` <ret> `` |
 | `insert_char_interactive` | Insert an interactively-chosen char |  |
 | `append_char_interactive` | Append an interactively-chosen char |  |
@@ -189,6 +193,9 @@
 | `later` | Move forward in history | normal: `` <A-U> ``, select: `` <A-U> `` |
 | `commit_undo_checkpoint` | Commit changes to new checkpoint | insert: `` <C-s> `` |
 | `yank` | Yank selection | normal: `` y ``, select: `` y `` |
+| `yank_char_right` | Yank the character right of the cursor |  |
+| `yank_char_left` | Yank the character left of the cursor |  |
+| `yank_prev_word` | Yank back to the previous word start |  |
 | `yank_to_clipboard` | Yank selections to clipboard | normal: `` <space>y ``, select: `` <space>y `` |
 | `yank_to_primary_clipboard` | Yank selections to primary clipboard |  |
 | `yank_joined` | Join and yank selections |  |
@@ -266,6 +273,8 @@
 | `surround_delete` | Surround delete | normal: `` md ``, select: `` md `` |
 | `select_textobject_around` | Select around object | normal: `` ma ``, select: `` ma `` |
 | `select_textobject_inner` | Select inside object | normal: `` mi ``, select: `` mi `` |
+| `change_textobject_around` | Change around object |  |
+| `change_textobject_inner` | Change inside object |  |
 | `goto_next_function` | Goto next function | normal: `` ]f ``, select: `` ]f `` |
 | `goto_prev_function` | Goto previous function | normal: `` [f ``, select: `` [f `` |
 | `goto_next_class` | Goto next type definition | normal: `` ]t ``, select: `` ]t `` |

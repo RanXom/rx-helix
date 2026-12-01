@@ -430,6 +430,12 @@ impl Application {
         if !has_overlay {
             crate::ui::image::render(&self.editor);
         }
+
+        // Man pages are rendered for a specific width; re-render them once the
+        // new layout is known (resizes, gutter changes) and draw the update.
+        if crate::commands::refresh_man_pages(&mut self.editor) {
+            helix_event::request_redraw();
+        }
     }
 
     pub async fn event_loop<S>(&mut self, input_stream: &mut S)

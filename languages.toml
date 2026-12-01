@@ -5662,3 +5662,9 @@ comment-tokens = ["REM", "::"]
 [[grammar]]
 name = "batch"
 source = { git = "https://github.com/wharflab/tree-sitter-batch", rev = "5fc5f54267ef9a78e7a5319b80e092194252aabf" }
+
+[[language]]
+name = "man"
+scope = "text.man"
+file-types = []
+soft-wrap = { enable = true }

@@ -61,6 +61,40 @@ Type a path and press Enter. The prompt uses force-write semantics, creates
 missing parent directories recursively, and opens the file in a new buffer tab.
 Long paths scroll horizontally while keeping the cursor visible; Esc cancels.
 
+## Man pages
+
+`:man <page>` renders a man page in a read-only buffer in the current view
+(the previous buffer stays open in the bufferline). The output is captured from
+`man`, stripped of backspace overstrikes and ANSI escapes, and cached under the
+Helix cache directory (`man/<page>.txt`) so the buffer has a stable name.
+The page is rendered at the current view width and re-rendered when the
+window is resized, so prose fills the width without wrapping tables. The `man`
+language keeps soft wrap enabled as a fallback for unbreakable long lines.
+
+```vim
+:man ls
+:man 3 printf
+```
+
+Man page buffers are strictly read-only: insert/select modes are refused, text
+edits are rejected, and `:w` is disabled. Switching to another buffer restores
+normal editing.
+
+For a prompt prefilled with the word under the cursor, bind the `man_page`
+command; for a searchable list of every page with its section and description,
+bind `man_picker`:
+
+```toml
+[keys.normal.space]
+K = "man_page"
+M = "man_picker"
+```
+
+Press the key, adjust the page name if needed, and press Enter. The page opens
+in the current view, headings/options/URLs are colorized, and the statusline
+shows `[readonly]`; close it with `:buffer-close` (or `<space>x` in this
+configuration).
+
 ## Statusline
 
 The statusline is one row. It is split into `left`, `center`, and `right`
@@ -152,15 +186,15 @@ popup-border = "all"        # none | popup | menu | all
 
 `cursorline` highlights the line of every cursor with `ui.cursorline`.
 `bufferline` renders open buffers at the top; `multiple` shows it only when
-more than one buffer is open. Tabs have a fixed 24-cell width: a 1-cell left
-indicator, a 20-cell label area, a gap, the modified dot and one trailing
-padding cell. `TCP and UDP.md` is 14 cells and `Processes in OS.md` is 18, so
-both fit; longer titles keep 16 cells and end with ` ...`. The tab row uses
-`ui.bufferline.background` as the dark inactive bar; the current tab is lighter
-(`ui.bufferline.active`) with white text, a thin `ui.bufferline.indicator`
-line on its left, and a `ui.bufferline.modified` dot at its right edge for
-modified buffers. Inactive tabs use `ui.bufferline`. A blank row separates the
-tabs from the editor content.
+more than one buffer is open. The bar uses `ui.bufferline.background`; leaving
+it without a background makes it transparent. Tabs have a fixed 20-cell width:
+a 1-cell separator, a 16-cell label area, the modified dot and one trailing
+padding cell. Filenames are capped at 10 characters plus `...` (13 cells). The
+current tab uses `ui.bufferline.active` (the statusline's dark side-element
+background) with normal-weight text, inactive tabs use `ui.bufferline` with
+italic text, and a muted
+`ui.bufferline.separator` rule separates them. A `ui.bufferline.modified` dot
+marks changed buffers. A blank row separates the tabs from the editor content.
 
 The command palette completion list always uses a themed border.
 `popup-border` additionally draws themed borders around hover, completion,
