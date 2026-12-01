@@ -67,8 +67,9 @@ Long paths scroll horizontally while keeping the cursor visible; Esc cancels.
 (the previous buffer stays open in the bufferline). The output is captured from
 `man`, stripped of backspace overstrikes and ANSI escapes, and cached under the
 Helix cache directory (`man/<page>.txt`) so the buffer has a stable name.
-The page is rendered wide and the `man` language enables soft wrap, so prose
-fills the view width and reflows when the window is resized.
+The page is rendered at the current view width and re-rendered when the
+window is resized, so prose fills the width without wrapping tables. The `man`
+language keeps soft wrap enabled as a fallback for unbreakable long lines.
 
 ```vim
 :man ls
@@ -185,15 +186,13 @@ popup-border = "all"        # none | popup | menu | all
 
 `cursorline` highlights the line of every cursor with `ui.cursorline`.
 `bufferline` renders open buffers at the top; `multiple` shows it only when
-more than one buffer is open. Tabs have a fixed 24-cell width: a 1-cell left
-indicator, a 20-cell label area, a gap, the modified dot and one trailing
-padding cell. `TCP and UDP.md` is 14 cells and `Processes in OS.md` is 18, so
-both fit; longer titles keep 16 cells and end with ` ...`. The tab row uses
-`ui.bufferline.background` as the dark inactive bar; the current tab is lighter
-(`ui.bufferline.active`) with white text, a thin `ui.bufferline.indicator`
-line on its left, and a `ui.bufferline.modified` dot at its right edge for
-modified buffers. Inactive tabs use `ui.bufferline`. A blank row separates the
-tabs from the editor content.
+more than one buffer is open. The bar uses `ui.bufferline.background`; leaving
+it without a background makes it transparent. Tabs have a fixed 20-cell width:
+a 1-cell separator, a 16-cell label area, the modified dot and one trailing
+padding cell. All tabs use `ui.bufferline` (the active tab is not styled
+differently), a muted `ui.bufferline.separator` rule separates them, and a
+`ui.bufferline.modified` dot marks changed buffers. Long titles end with
+` ...`. A blank row separates the tabs from the editor content.
 
 The command palette completion list always uses a themed border.
 `popup-border` additionally draws themed borders around hover, completion,

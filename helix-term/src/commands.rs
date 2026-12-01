@@ -3459,20 +3459,16 @@ fn clean_man_output(bytes: &[u8]) -> String {
     lines.join("\n")
 }
 
-fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
-    let page = input.trim();
-    if page.is_empty() {
-        bail!("page name is required");
-    }
-
-    // Render wide so paragraphs become single lines; the man language uses
-    // soft-wrap, so the buffer adapts to the view width and window resizes.
-    let wide_width = "1000";
+/// Render a man page at `width` columns. Uses the view width so groff lays
+/// out tables and prose for the current window; falls back to the traditional
+/// width when the system `man` does not support the groff flags.
+fn render_man_page(page: &str, width: u16, fallback_width: usize) -> anyhow::Result<String> {
+    let width = width.max(40);
     let mut command = std::process::Command::new("man");
     command
         .env("MANPAGER", "cat")
         .env("PAGER", "cat")
-        .env("MANWIDTH", wide_width)
+        .env("MANWIDTH", width.to_string())
         .args(["--no-hyphenation", "--no-justification"]);
     for arg in page.split_whitespace() {
         command.arg(arg);
@@ -3481,8 +3477,6 @@ fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
         .output()
         .with_context(|| format!("running `man {page}`"))?;
     if !output.status.success() {
-        // BSD/mandoc man does not accept the groff flags; fall back to the
-        // traditional page width.
         let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
         let unknown_option = [
             "unknown option",
@@ -3495,9 +3489,8 @@ fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
         if unknown_option {
             let mut fallback = std::process::Command::new("man");
             fallback.env("MANPAGER", "cat").env("PAGER", "cat");
-            let width = editor.config().text_width;
-            if width > 0 {
-                fallback.env("MANWIDTH", width.to_string());
+            if fallback_width > 0 {
+                fallback.env("MANWIDTH", fallback_width.to_string());
             }
             for arg in page.split_whitespace() {
                 fallback.arg(arg);
@@ -3521,38 +3514,160 @@ fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
     if text.trim().is_empty() {
         bail!("no manual page found for '{page}'");
     }
+    Ok(text)
+}
 
-    let dir = helix_loader::cache_dir().join("man");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.txt", sanitize_man_name(page)));
+fn man_cache_path(page: &str) -> std::path::PathBuf {
+    helix_loader::cache_dir()
+        .join("man")
+        .join(format!("{}.txt", sanitize_man_name(page)))
+}
+
+/// Replace a man buffer's text, bypassing the read-only guard for the internal
+/// refresh transaction. Keeps the cursor line when `preserve_line` is set.
+fn replace_man_content(editor: &mut Editor, doc_id: DocumentId, text: String, preserve_line: bool) {
+    let Some(view_id) = editor
+        .tree
+        .views()
+        .find(|(view, _)| view.doc == doc_id)
+        .map(|(view, _)| view.id)
+    else {
+        return;
+    };
+    let old_line = if preserve_line {
+        let doc = &editor.documents[&doc_id];
+        Some(
+            doc.selection(view_id)
+                .primary()
+                .cursor_line(doc.text().slice(..)),
+        )
+    } else {
+        None
+    };
+
+    let view = editor.tree.get_mut(view_id);
+    let doc = editor.documents.get_mut(&doc_id).unwrap();
+    let len = doc.text().len_chars();
+    let transaction = Transaction::change(doc.text(), std::iter::once((0, len, Some(text.into()))));
+    let was_man_page = doc.man_page;
+    doc.man_page = false;
+    doc.apply(&transaction, view_id);
+    doc.append_changes_to_history(view);
+    doc.reset_modified();
+    doc.man_page = was_man_page;
+
+    if let Some(line) = old_line {
+        let text = doc.text().slice(..);
+        let line = line.min(text.len_lines().saturating_sub(1));
+        let pos = text.line_to_char(line);
+        doc.set_selection(view_id, Selection::point(pos));
+    }
+}
+
+fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
+    let page = input.trim();
+    if page.is_empty() {
+        bail!("page name is required");
+    }
+    let fallback_width = editor.config().text_width;
+    let width = {
+        let (view, doc) = current_ref!(editor);
+        view.inner_width(doc).max(40)
+    };
+
+    let text = render_man_page(page, width, fallback_width)?;
+    let path = man_cache_path(page);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(&path, &text)?;
 
     let was_open = editor.document_id_by_path(&path).is_some();
-    editor.open(&path, Action::Replace)?;
-    let (view, doc) = current!(editor);
+    let doc_id = editor.open(&path, Action::Replace)?;
     if was_open {
-        let len = doc.text().len_chars();
-        let transaction =
-            Transaction::change(doc.text(), std::iter::once((0, len, Some(text.into()))));
-        // Replacing the contents of an already open man buffer must bypass
-        // the read-only guard for this one transaction.
-        let was_man_page = doc.man_page;
-        doc.man_page = false;
-        doc.apply(&transaction, view.id);
-        doc.append_changes_to_history(view);
-        doc.reset_modified();
-        doc.man_page = was_man_page;
+        replace_man_content(editor, doc_id, text, false);
     }
-    doc.man_page = true;
-    doc.readonly = true;
+
     let loader = editor.syn_loader.load();
-    if let Err(err) = doc.set_language_by_language_id("man", &loader) {
-        log::debug!("man: cannot set the man language: {err}");
+    {
+        let (view, doc) = current!(editor);
+        doc.man_page = true;
+        doc.man_source = Some(page.to_string());
+        doc.man_width = width;
+        doc.readonly = true;
+        if let Err(err) = doc.set_language_by_language_id("man", &loader) {
+            log::debug!("man: cannot set the man language: {err}");
+        }
+        doc.set_selection(view.id, Selection::point(0));
+        align_view(doc, view, Align::Top);
     }
-    doc.set_selection(view.id, Selection::point(0));
     editor.mode = Mode::Normal;
-    align_view(doc, view, Align::Top);
+
+    // The gutter width depends on the rendered line count, so the actual text
+    // width can differ from the estimate. Re-render once if needed.
+    let actual_width = {
+        let (view, doc) = current_ref!(editor);
+        view.inner_width(doc).max(40)
+    };
+    if (actual_width as i32 - width as i32).abs() > 2 {
+        if let Ok(actual_text) = render_man_page(page, actual_width, fallback_width) {
+            std::fs::write(&path, &actual_text)?;
+            replace_man_content(editor, doc_id, actual_text, false);
+            if let Some(doc) = editor.documents.get_mut(&doc_id) {
+                doc.man_width = actual_width;
+                doc.man_page = true;
+            }
+        }
+    }
     Ok(())
+}
+
+/// Refresh man buffers whose view width changed (called from the idle handler).
+pub(crate) fn refresh_man_pages(editor: &mut Editor) -> bool {
+    let fallback_width = editor.config().text_width;
+    let mut updates = Vec::new();
+    for (view, _) in editor.tree.views() {
+        let Some(doc) = editor.documents.get(&view.doc) else {
+            continue;
+        };
+        if !doc.man_page {
+            continue;
+        }
+        let Some(source) = doc.man_source.clone() else {
+            continue;
+        };
+        let width = view.inner_width(doc).max(40);
+        if (width as i32 - doc.man_width as i32).abs() > 2
+            && !updates.iter().any(|(id, _, _, _)| *id == doc.id())
+        {
+            updates.push((doc.id(), width, source, doc.man_width));
+        }
+    }
+
+    let refreshed = !updates.is_empty();
+    for (doc_id, width, source, old_width) in updates {
+        match render_man_page(&source, width, fallback_width) {
+            Ok(text) => {
+                let path = man_cache_path(&source);
+                if let Err(err) = std::fs::write(&path, &text) {
+                    log::warn!("man: cannot update cache {}: {err}", path.display());
+                    continue;
+                }
+                replace_man_content(editor, doc_id, text, true);
+                if let Some(doc) = editor.documents.get_mut(&doc_id) {
+                    doc.man_width = width;
+                    doc.man_page = true;
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "man: cannot re-render {} at {width} (was {old_width}): {err}",
+                    source
+                );
+            }
+        }
+    }
+    refreshed
 }
 
 fn file_explorer(cx: &mut Context) {

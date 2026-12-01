@@ -216,6 +216,10 @@ pub struct Document {
     pub readonly: bool,
     /// Man page buffers are strictly read-only: no edits, no insert/select mode.
     pub man_page: bool,
+    /// The page specification used to render a man buffer (`"7 socket"`).
+    pub man_source: Option<String>,
+    /// The MANWIDTH the current man buffer content was rendered at.
+    pub man_width: u16,
 
     pub previous_diagnostic_ids: HashMap<LanguageServerId, String>,
 
@@ -787,6 +791,8 @@ impl Document {
             focused_at: std::time::Instant::now(),
             readonly: false,
             man_page: false,
+            man_source: None,
+            man_width: 0,
             jump_labels: HashMap::new(),
             document_highlights: HashMap::new(),
             code_action_hints: HashSet::new(),
