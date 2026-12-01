@@ -191,7 +191,8 @@ it without a background makes it transparent. Tabs have a fixed 20-cell width:
 a 1-cell separator, a 16-cell label area, the modified dot and one trailing
 padding cell. Filenames are capped at 10 characters plus `...` (13 cells). The
 current tab uses `ui.bufferline.active` (the statusline's dark side-element
-background) with brighter text, inactive tabs use `ui.bufferline`, and a muted
+background) with normal-weight text, inactive tabs use `ui.bufferline` with
+italic text, and a muted
 `ui.bufferline.separator` rule separates them. A `ui.bufferline.modified` dot
 marks changed buffers. A blank row separates the tabs from the editor content.
 

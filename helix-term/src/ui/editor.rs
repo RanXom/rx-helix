@@ -967,6 +967,9 @@ impl EditorView {
             .unwrap_or_else(|| editor.theme.get("ui.text.inactive"));
         separator_style.underline_style = None;
         separator_style.underline_color = None;
+        // Separators must not inherit the tab label's italic/bold.
+        separator_style.add_modifier = Modifier::empty();
+        separator_style.sub_modifier = Modifier::BOLD | Modifier::ITALIC;
 
         let mut modified_style = editor
             .theme
@@ -991,13 +994,9 @@ impl EditorView {
         };
 
         // Fixed tab geometry: a 20-cell tab with a 1-cell separator on the
-        // left, a 16-cell label area, a 1-cell gap, the modified dot and a
-        // 1-cell right padding. Long names are shortened to fit the label.
+        // left, a centered label, the modified dot and a 1-cell right padding.
+        // Long names are shortened to 10 characters plus `...` (13 cells).
         const TAB_WIDTH: usize = 20;
-        const TAB_CHROME: usize = 4;
-        const TAB_LABEL_WIDTH: usize = TAB_WIDTH - TAB_CHROME;
-        // Keep names short: 10 characters plus `...` (13 cells max), centered
-        // inside the 16-cell label area.
         const TAB_LABEL_MAX: usize = 13;
         let tab_width = TAB_WIDTH;
         let mut x = viewport.x;
@@ -1027,17 +1026,13 @@ impl EditorView {
                 surface.set_stringn(x, viewport.y, "│", 1, separator);
             }
 
-            // Center the filename in the label area. Names that do not fit
-            // are shortened and end with ` ...`.
-            let label_area = TAB_LABEL_WIDTH;
+            // Center the filename across the whole tab.
             let label = Self::fit_tab_label(&tab_label(doc), TAB_LABEL_MAX);
-            let pad = label_area.saturating_sub(label.width());
+            let pad = tab_width.saturating_sub(label.width());
             let left = pad / 2;
-            let right = pad - left;
-            let label_text = format!("{}{}{}", " ".repeat(left), label, " ".repeat(right));
-            let visible_label = width.saturating_sub(1).min(label_area);
+            let visible_label = width.saturating_sub(left).min(label.width());
             if visible_label > 0 {
-                surface.set_stringn(x + 1, viewport.y, &label_text, visible_label, style);
+                surface.set_stringn(x + left as u16, viewport.y, &label, visible_label, style);
             }
 
             // Colored modified marker with one cell of right padding.

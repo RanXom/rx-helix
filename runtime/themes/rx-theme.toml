@@ -139,7 +139,7 @@ inherits = "noctalia"
 
 # Transparent bar with muted separators; the current tab uses the statusline's
 # dark side-element background.
-"ui.bufferline" = { fg = "onSurfaceVariant" }
+"ui.bufferline" = { fg = "onSurfaceVariant", modifiers = ["italic"] }
 "ui.bufferline.active" = { fg = "onSurface", bg = "surfaceContainer" }
 "ui.bufferline.background" = "none"
 "ui.bufferline.separator" = { fg = "outline" }
