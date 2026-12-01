@@ -918,33 +918,40 @@ impl EditorView {
             .try_get("ui.bufferline")
             .unwrap_or_else(|| editor.theme.get("ui.statusline.inactive"));
 
-        // Active tabs are bold and never inherit the underline some themes
-        // attach to statusline/bufferline scopes.
+        // Tabs never inherit the underline some themes attach to
+        // statusline/bufferline scopes.
         bufferline_active.underline_style = None;
         bufferline_active.underline_color = None;
         bufferline_active.add_modifier.remove(Modifier::ITALIC);
-        bufferline_active.add_modifier.insert(Modifier::BOLD);
 
-        // Keep the current tab opaque even if a generated theme forgot to give
-        // the active scope a background. Fall back to a lightened bar color so
-        // the active tab is still visibly lighter than the inactive bar.
+        // A transparent bar (`ui.bufferline.background` without a bg) lets the
+        // wallpaper show through; in that case only use backgrounds explicitly
+        // set on the tab scopes, not inferred ones.
+        let transparent_bar = bar_bg.is_none();
         let active_bg = bufferline_active
             .bg
             .filter(|color| *color != Color::Reset)
-            .or_else(|| bar_bg.and_then(|color| crate::ui::lighten(color, 0.15)))
             .or_else(|| {
-                editor
-                    .theme
-                    .try_get("ui.statusline")
-                    .and_then(|style| style.bg)
-                    .filter(|color| *color != Color::Reset)
+                if transparent_bar {
+                    None
+                } else {
+                    bar_bg
+                        .and_then(|color| crate::ui::lighten(color, 0.15))
+                        .or_else(|| {
+                            editor
+                                .theme
+                                .try_get("ui.statusline")
+                                .and_then(|style| style.bg)
+                                .filter(|color| *color != Color::Reset)
+                        })
+                }
             });
         if let Some(bg) = active_bg {
             bufferline_active = bufferline_active.bg(bg);
         }
 
-        // Inactive tabs use the dark bar background. Do not lighten it: the
-        // active tab is the one that should stand out.
+        // Inactive tabs use the bar background unless the theme gives them
+        // their own background.
         let inactive_bg = bufferline_inactive
             .bg
             .filter(|color| *color != Color::Reset)
@@ -954,12 +961,12 @@ impl EditorView {
             bufferline_inactive = bufferline_inactive.bg(bg);
         }
 
-        let mut indicator_style = editor
+        let mut separator_style = editor
             .theme
-            .try_get("ui.bufferline.indicator")
-            .unwrap_or_else(|| editor.theme.get("markup.heading"));
-        indicator_style.underline_style = None;
-        indicator_style.underline_color = None;
+            .try_get("ui.bufferline.separator")
+            .unwrap_or_else(|| editor.theme.get("ui.text.inactive"));
+        separator_style.underline_style = None;
+        separator_style.underline_color = None;
 
         let mut modified_style = editor
             .theme
@@ -983,10 +990,10 @@ impl EditorView {
             }
         };
 
-        // Fixed tab geometry: a 24-cell tab with a 1-cell left indicator,
-        // a 20-cell label area, a 1-cell gap, the modified dot and a 1-cell
-        // right padding. Long names are shortened to fit the 20-cell label.
-        const TAB_WIDTH: usize = 24;
+        // Fixed tab geometry: a 20-cell tab with a 1-cell separator on the
+        // left, a 16-cell label area, a 1-cell gap, the modified dot and a
+        // 1-cell right padding. Long names are shortened to fit the label.
+        const TAB_WIDTH: usize = 20;
         const TAB_CHROME: usize = 4;
         const TAB_LABEL_WIDTH: usize = TAB_WIDTH - TAB_CHROME;
         let tab_width = TAB_WIDTH;
@@ -1010,11 +1017,11 @@ impl EditorView {
             // Fill the whole tab so the active background is continuous.
             surface.set_stringn(x, viewport.y, &" ".repeat(width), width, style);
 
-            // Thin left accent on the active tab.
-            if is_active && width > 0 {
-                let mut indicator = indicator_style;
-                indicator.bg = style.bg;
-                surface.set_stringn(x, viewport.y, "▏", 1, indicator);
+            // Muted separator between tabs (not at the far left edge).
+            if x > viewport.x && width > 0 {
+                let mut separator = separator_style;
+                separator.bg = style.bg;
+                surface.set_stringn(x, viewport.y, "│", 1, separator);
             }
 
             // Center the filename in the label area. Names that do not fit

@@ -137,10 +137,11 @@ inherits = "noctalia"
 "ui.statusline.search" = { fg = "background", bg = "secondary", modifiers = ["bold"] }
 "ui.statusline.separator" = { fg = "outline", bg = "surfaceContainer" }
 
-"ui.bufferline" = { fg = "onSurfaceVariant", bg = "surfaceContainerLowest" }
-"ui.bufferline.active" = { fg = "onSurface", bg = "surfaceContainerHigh", modifiers = ["bold"] }
-"ui.bufferline.background" = { bg = "surfaceContainerLowest" }
-"ui.bufferline.indicator" = { fg = "primary" }
+# Transparent bar; tabs share one style and are separated by a muted rule.
+"ui.bufferline" = { fg = "onSurfaceVariant" }
+"ui.bufferline.active" = { fg = "onSurfaceVariant" }
+"ui.bufferline.background" = "none"
+"ui.bufferline.separator" = { fg = "outline" }
 "ui.bufferline.modified" = { fg = "secondary" }
 
 # Neovim Snacks dashboard roles.

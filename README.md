@@ -22,8 +22,8 @@ all driven by plain `config.toml`, with no plugins or package manager.
 - **Startup dashboard** — `auto` layout, live resize switching, content-sized
   menus, built-in dot-matrix logo (RX-HELIX caption, HELIX wordmark), and
   shortcuts that run any Helix command.
-- **Bufferline** — fixed 24-cell tabs, a lighter active tab, a left indicator,
-  a modified dot, and clean overflow for long names.
+- **Bufferline** — a transparent bar with fixed 20-cell tabs, muted separators,
+  one uniform tab style, a modified dot, and clean overflow for long names.
 - **Themed pickers** — Telescope/mini.pick-style roles, centered Quick Switch
   titles, colored directory prefixes, and live theme reloads.
 - **Markdown workspace** — rendered headings, callouts, tables, inline code
@@ -65,9 +65,10 @@ The statusline and the command/status area share a single bottom row.
 
 ### Bufferline
 
-`bufferline = "multiple"` shows open buffers above the editor. Tabs have a
-fixed 24-cell width with a left indicator, a lighter active tab, a modified
-dot, and a ` ...` suffix when a name is too long.
+`bufferline = "multiple"` shows open buffers above the editor. The bar is
+transparent so the wallpaper shows through; tabs have a fixed 20-cell width,
+share one style, and are separated by a muted rule. A modified dot marks
+changed buffers, and long names end with ` ...`.
 
 ### Dashboard
 
