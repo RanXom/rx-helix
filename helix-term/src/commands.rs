@@ -409,6 +409,7 @@ impl MappableCommand {
         file_picker_in_current_buffer_directory, "Open file picker at current buffer's directory",
         file_picker_in_current_directory, "Open file picker at current working directory",
         create_file, "Create a new file from a path prompt",
+        man_page, "Open a man page in a split",
         file_explorer, "Open file explorer in workspace root",
         file_explorer_in_current_buffer_directory, "Open file explorer at current buffer's directory",
         file_explorer_in_current_directory, "Open file explorer at current working directory",
@@ -3268,6 +3269,150 @@ fn create_file(cx: &mut Context) {
     )
     .floating("Create File");
     cx.push_layer(Box::new(prompt));
+}
+
+fn man_page(cx: &mut Context) {
+    let (view, doc) = current_ref!(cx.editor);
+    let text = doc.text().slice(..);
+    let selection = doc.selection(view.id).primary();
+    let selected: String = text.slice(selection.from()..selection.to()).into();
+    let word = if selected.chars().count() > 1 && !selected.chars().any(char::is_whitespace) {
+        selected
+    } else {
+        man_word_at(text, selection.cursor(text))
+    };
+
+    let prompt = Prompt::new(
+        Cow::Borrowed(""),
+        None,
+        ui::completers::none,
+        |cx: &mut compositor::Context, input: &str, event: PromptEvent| {
+            if event != PromptEvent::Validate {
+                return;
+            }
+            if let Err(err) = open_man_page(cx, input) {
+                cx.editor.set_error(format!("man: {err}"));
+            }
+        },
+    )
+    .floating("Man Page")
+    .with_line(word, cx.editor);
+    cx.push_layer(Box::new(prompt));
+}
+
+/// Characters allowed in a man page name (name(1), git-commit, printf, ...).
+fn is_man_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+')
+}
+
+fn man_word_at(text: helix_core::RopeSlice, cursor: usize) -> String {
+    let mut start = cursor;
+    while start > 0 && is_man_name_char(text.char(start - 1)) {
+        start -= 1;
+    }
+    let mut end = cursor;
+    while end < text.len_chars() && is_man_name_char(text.char(end)) {
+        end += 1;
+    }
+    text.slice(start..end).to_string()
+}
+
+fn sanitize_man_name(page: &str) -> String {
+    let name: String = page
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "page".to_string()
+    } else {
+        name
+    }
+}
+
+/// Strip backspace overstrikes (bold/underline) and ANSI escapes from man output.
+fn clean_man_output(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\u{8}' => {
+                out.pop();
+            }
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn open_man_page(cx: &mut compositor::Context, input: &str) -> anyhow::Result<()> {
+    let page = input.trim();
+    if page.is_empty() {
+        bail!("page name is required");
+    }
+
+    let mut command = std::process::Command::new("man");
+    command.env("MANPAGER", "cat").env("PAGER", "cat");
+    let width = cx.editor.config().text_width;
+    if width > 0 {
+        command.env("MANWIDTH", width.to_string());
+    }
+    for arg in page.split_whitespace() {
+        command.arg(arg);
+    }
+    let output = command
+        .output()
+        .with_context(|| format!("running `man {page}`"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no such manual page");
+        bail!("{message}");
+    }
+
+    let text = clean_man_output(&output.stdout);
+    if text.trim().is_empty() {
+        bail!("no manual page found for '{page}'");
+    }
+
+    let dir = helix_loader::cache_dir().join("man");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.txt", sanitize_man_name(page)));
+    std::fs::write(&path, &text)?;
+
+    let was_open = cx.editor.document_id_by_path(&path).is_some();
+    cx.editor.open(&path, Action::HorizontalSplit)?;
+    let (view, doc) = current!(cx.editor);
+    if was_open {
+        let len = doc.text().len_chars();
+        let transaction =
+            Transaction::change(doc.text(), std::iter::once((0, len, Some(text.into()))));
+        doc.apply(&transaction, view.id);
+    }
+    doc.readonly = true;
+    doc.set_selection(view.id, Selection::point(0));
+    align_view(doc, view, Align::Top);
+    Ok(())
 }
 
 fn file_explorer(cx: &mut Context) {
@@ -7642,5 +7787,25 @@ fn lsp_or_syntax_workspace_symbol_picker(cx: &mut Context) {
         lsp::workspace_symbol_picker(cx);
     } else {
         syntax_workspace_symbol_picker(cx);
+    }
+}
+
+#[cfg(test)]
+mod man_tests {
+    use super::{clean_man_output, sanitize_man_name};
+
+    #[test]
+    fn man_output_strips_overstrikes_and_escapes() {
+        assert_eq!(clean_man_output(b"p\x08pr\x08rintf"), "printf");
+        assert_eq!(clean_man_output(b"_\x08u_\x08n_\x08d_\x08e_\x08r"), "under");
+        assert_eq!(clean_man_output(b"\x1b[1mbold\x1b[0m"), "bold");
+        assert_eq!(clean_man_output(b"a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn man_names_are_sanitized() {
+        assert_eq!(sanitize_man_name("printf(3)"), "printf_3_");
+        assert_eq!(sanitize_man_name("../etc/passwd"), ".._etc_passwd");
+        assert_eq!(sanitize_man_name(""), "page");
     }
 }
