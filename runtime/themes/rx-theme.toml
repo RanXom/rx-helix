@@ -137,9 +137,10 @@ inherits = "noctalia"
 "ui.statusline.search" = { fg = "background", bg = "secondary", modifiers = ["bold"] }
 "ui.statusline.separator" = { fg = "outline", bg = "surfaceContainer" }
 
-# Transparent bar; tabs share one style and are separated by a muted rule.
+# Transparent bar with muted separators; the current tab uses the statusline's
+# dark side-element background.
 "ui.bufferline" = { fg = "onSurfaceVariant" }
-"ui.bufferline.active" = { fg = "onSurfaceVariant" }
+"ui.bufferline.active" = { fg = "onSurface", bg = "surfaceContainer" }
 "ui.bufferline.background" = "none"
 "ui.bufferline.separator" = { fg = "outline" }
 "ui.bufferline.modified" = { fg = "secondary" }

@@ -996,6 +996,9 @@ impl EditorView {
         const TAB_WIDTH: usize = 20;
         const TAB_CHROME: usize = 4;
         const TAB_LABEL_WIDTH: usize = TAB_WIDTH - TAB_CHROME;
+        // Keep names short: 10 characters plus `...` (13 cells max), centered
+        // inside the 16-cell label area.
+        const TAB_LABEL_MAX: usize = 13;
         let tab_width = TAB_WIDTH;
         let mut x = viewport.x;
         let current_doc = view!(editor).doc;
@@ -1027,7 +1030,7 @@ impl EditorView {
             // Center the filename in the label area. Names that do not fit
             // are shortened and end with ` ...`.
             let label_area = TAB_LABEL_WIDTH;
-            let label = Self::fit_tab_label(&tab_label(doc), label_area);
+            let label = Self::fit_tab_label(&tab_label(doc), TAB_LABEL_MAX);
             let pad = label_area.saturating_sub(label.width());
             let left = pad / 2;
             let right = pad - left;
@@ -1073,8 +1076,8 @@ impl EditorView {
     /// Fit a filename into `max_width` cells. Overflowing titles drop the
     /// final four cells and end with the hardcoded ` ...` suffix.
     fn fit_tab_label(text: &str, max_width: usize) -> String {
-        const SUFFIX: &str = " ...";
-        const SUFFIX_WIDTH: usize = 4;
+        const SUFFIX: &str = "...";
+        const SUFFIX_WIDTH: usize = 3;
         if max_width == 0 {
             return String::new();
         }
@@ -1082,7 +1085,7 @@ impl EditorView {
             return text.to_string();
         }
         if max_width <= SUFFIX_WIDTH {
-            return Self::truncate_to_width("...", max_width);
+            return Self::truncate_to_width(SUFFIX, max_width);
         }
         let mut out = Self::truncate_to_width(text, max_width - SUFFIX_WIDTH);
         out.push_str(SUFFIX);
@@ -2231,11 +2234,15 @@ mod bufferline_tests {
     use helix_core::unicode::width::UnicodeWidthStr;
 
     #[test]
-    fn long_tab_labels_end_with_the_hardcoded_suffix() {
+    fn long_tab_labels_end_with_ellipsis() {
         assert_eq!(EditorView::fit_tab_label("short.md", 20), "short.md");
         assert_eq!(
+            EditorView::fit_tab_label("3type_sockaddr.txt", 13),
+            "3type_sock..."
+        );
+        assert_eq!(
             EditorView::fit_tab_label("very-long-file-name.md", 12),
-            "very-lon ..."
+            "very-long..."
         );
         assert_eq!(EditorView::fit_tab_label("anything", 1), ".");
         assert_eq!(EditorView::fit_tab_label("anything", 0), "");
@@ -2244,7 +2251,7 @@ mod bufferline_tests {
     #[test]
     fn tab_overflow_keeps_wide_graphemes_intact() {
         let fitted = EditorView::fit_tab_label("ノートブック.md", 6);
-        assert!(fitted.ends_with(" ..."));
+        assert!(fitted.ends_with("..."));
         assert!(fitted.width() <= 6);
     }
 }
