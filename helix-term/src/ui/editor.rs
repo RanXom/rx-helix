@@ -235,10 +235,20 @@ impl EditorView {
 
         Self::render_rulers(editor, doc, view, inner, surface, theme);
 
-        let primary_cursor = doc
-            .selection(view.id)
-            .primary()
-            .cursor(doc.text().slice(..));
+        let primary = doc.selection(view.id).primary();
+        // A snippet tabstop placeholder is replaced as a whole, so its last
+        // grapheme stays selected and the caret sits at the insertion point
+        // after it. Plain insert cursors stay on the grapheme under them.
+        let primary_is_placeholder = editor.mode() == Mode::Insert
+            && doc
+                .active_snippet
+                .as_ref()
+                .is_some_and(|snippet| snippet.is_active_tabstop(primary));
+        let primary_cursor = if primary_is_placeholder {
+            primary.head
+        } else {
+            primary.cursor(doc.text().slice(..))
+        };
         if is_focused {
             decorations.add_decoration(text_decorations::Cursor {
                 cache: &editor.cursor_cache,
@@ -686,22 +696,36 @@ impl EditorView {
                 continue;
             }
 
+            // In insert mode an active snippet tabstop is a highlighted
+            // placeholder that will be replaced as a whole, so its last
+            // grapheme stays selected and the caret is the insertion point at
+            // the head. Plain insert cursors are one-grapheme ranges and keep
+            // the old behaviour: the cursor sits on that grapheme.
+            let insert_placeholder = mode == Mode::Insert
+                && doc
+                    .active_snippet
+                    .as_ref()
+                    .is_some_and(|snippet| snippet.is_active_tabstop(*range));
             let range = range.min_width_1(text);
             if range.head > range.anchor {
                 // Standard case.
-                let cursor_start = prev_grapheme_boundary(text, range.head);
-                // non block cursors look like they exclude the cursor
-                let selection_end =
-                    if selection_is_primary && !cursor_is_block && mode != Mode::Insert {
-                        range.head
-                    } else {
-                        cursor_start
-                    };
+                let (cursor_start, cursor_end) = if insert_placeholder {
+                    (range.head, next_grapheme_boundary(text, range.head))
+                } else {
+                    (prev_grapheme_boundary(text, range.head), range.head)
+                };
+                let selection_end = if insert_placeholder
+                    || (mode != Mode::Insert && selection_is_primary && !cursor_is_block)
+                {
+                    range.head
+                } else {
+                    cursor_start
+                };
                 spans.push((selection_scope, range.anchor..selection_end));
                 // add software block cursors (secondary cursors always use them)
                 // the primary cursor is drawn by the terminal when it is unfocused or hardware-backed
                 if !selection_is_primary || (draw_software_cursor && is_terminal_focused) {
-                    spans.push((cursor_scope, cursor_start..range.head));
+                    spans.push((cursor_scope, cursor_start..cursor_end));
                 }
             } else {
                 // Reverse case.
@@ -712,9 +736,8 @@ impl EditorView {
                     spans.push((cursor_scope, range.head..cursor_end));
                 }
                 // non block cursors look like they exclude the cursor
-                let selection_start = if selection_is_primary
-                    && !cursor_is_block
-                    && !(mode == Mode::Insert && cursor_end == range.anchor)
+                let selection_start = if insert_placeholder
+                    || (mode != Mode::Insert && selection_is_primary && !cursor_is_block)
                 {
                     range.head
                 } else {
