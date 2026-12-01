@@ -176,6 +176,10 @@ impl EditorView {
             overlays.push(overlay);
         }
 
+        if let Some(overlay) = Self::doc_man_highlights(doc, theme) {
+            overlays.push(overlay);
+        }
+
         Self::doc_diagnostics_highlights_into(doc, theme, &mut overlays);
 
         if is_focused {
@@ -235,10 +239,20 @@ impl EditorView {
 
         Self::render_rulers(editor, doc, view, inner, surface, theme);
 
-        let primary_cursor = doc
-            .selection(view.id)
-            .primary()
-            .cursor(doc.text().slice(..));
+        let primary = doc.selection(view.id).primary();
+        // A snippet tabstop placeholder is replaced as a whole, so its last
+        // grapheme stays selected and the caret sits at the insertion point
+        // after it. Plain insert cursors stay on the grapheme under them.
+        let primary_is_placeholder = editor.mode() == Mode::Insert
+            && doc
+                .active_snippet
+                .as_ref()
+                .is_some_and(|snippet| snippet.is_active_tabstop(primary));
+        let primary_cursor = if primary_is_placeholder {
+            primary.head
+        } else {
+            primary.cursor(doc.text().slice(..))
+        };
         if is_focused {
             decorations.add_decoration(text_decorations::Cursor {
                 cache: &editor.cursor_cache,
@@ -560,6 +574,117 @@ impl EditorView {
         ]);
     }
 
+    /// Structural highlighting for rendered man pages: title, section
+    /// headings, NAME entries, option flags, list bullets, and URLs.
+    pub fn doc_man_highlights(doc: &Document, theme: &Theme) -> Option<OverlayHighlights> {
+        if !doc.man_page {
+            return None;
+        }
+
+        let heading = theme
+            .find_highlight_exact("markup.heading")
+            .or_else(|| theme.find_highlight_exact("ui.text.focus"))
+            .or_else(|| theme.find_highlight_exact("ui.text"))?;
+        let bold = theme.find_highlight_exact("markup.bold").unwrap_or(heading);
+        let list = theme.find_highlight_exact("markup.list").unwrap_or(heading);
+        let link = theme
+            .find_highlight_exact("markup.link.url")
+            .or_else(|| theme.find_highlight_exact("markup.link"))
+            .unwrap_or(heading);
+        let text = doc.text().slice(..);
+        let mut highlights: Vec<(helix_core::syntax::Highlight, ops::Range<usize>)> = Vec::new();
+        let mut in_name = false;
+
+        for (line_idx, line) in text.lines().enumerate() {
+            let line = String::from(line);
+            let chars: Vec<char> = line.chars().collect();
+            let trimmed_len = chars
+                .iter()
+                .rposition(|c| !c.is_whitespace())
+                .map_or(0, |idx| idx + 1);
+            if trimmed_len == 0 {
+                continue;
+            }
+            let first = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+            let line_start = text.line_to_char(line_idx);
+            let mut add = |start: usize, end: usize, style| {
+                if start < end {
+                    highlights.push((style, line_start + start..line_start + end));
+                }
+            };
+
+            // The title line and footer bracket the page.
+            if line_idx == 0 {
+                add(0, trimmed_len, heading);
+                continue;
+            }
+
+            let has_alpha = chars[..trimmed_len].iter().any(|c| c.is_alphabetic());
+            let is_heading = first == 0
+                && has_alpha
+                && chars[..trimmed_len]
+                    .iter()
+                    .all(|c| !c.is_alphabetic() || c.is_ascii_uppercase());
+            if is_heading {
+                in_name = line.trim() == "NAME";
+                add(0, trimmed_len, heading);
+                continue;
+            }
+
+            if in_name {
+                if let Some(sep) = line.find(" - ") {
+                    add(0, sep, bold);
+                }
+            }
+
+            // List bullets and option flags.
+            if first < trimmed_len {
+                let c = chars[first];
+                let next = chars.get(first + 1).copied();
+                if matches!(c, '-' | '*' | '+') && next.is_some_and(char::is_whitespace) {
+                    add(first, first + 1, list);
+                } else if c == '-' && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    let mut end = first;
+                    while end < trimmed_len && !chars[end].is_whitespace() && chars[end] != ',' {
+                        end += 1;
+                    }
+                    add(first, end, bold);
+                }
+            }
+
+            // URLs (SEE ALSO, reporting bugs, ...).
+            let mut search = 0;
+            while let Some(rel) = line[search..].find("http") {
+                let start = search + rel;
+                let at_start = start == 0 || chars[start - 1].is_whitespace();
+                let rest = &line[start..];
+                if at_start && (rest.starts_with("http://") || rest.starts_with("https://")) {
+                    let end = line[start..]
+                        .find(char::is_whitespace)
+                        .map_or(trimmed_len, |rel| start + rel);
+                    add(start, end, link);
+                }
+                search = start + 4;
+            }
+        }
+
+        if highlights.is_empty() {
+            return None;
+        }
+        highlights.sort_by_key(|(_, range)| range.start);
+        let mut filtered = Vec::with_capacity(highlights.len());
+        let mut last_end = 0;
+        for (style, range) in highlights {
+            if range.start >= last_end && range.end <= text.len_chars() {
+                last_end = range.end;
+                filtered.push((style, range));
+            }
+        }
+        Some(OverlayHighlights::Heterogenous {
+            highlights: filtered,
+        })
+    }
+
     pub fn doc_document_highlights(
         doc: &Document,
         view: &View,
@@ -686,22 +811,36 @@ impl EditorView {
                 continue;
             }
 
+            // In insert mode an active snippet tabstop is a highlighted
+            // placeholder that will be replaced as a whole, so its last
+            // grapheme stays selected and the caret is the insertion point at
+            // the head. Plain insert cursors are one-grapheme ranges and keep
+            // the old behaviour: the cursor sits on that grapheme.
+            let insert_placeholder = mode == Mode::Insert
+                && doc
+                    .active_snippet
+                    .as_ref()
+                    .is_some_and(|snippet| snippet.is_active_tabstop(*range));
             let range = range.min_width_1(text);
             if range.head > range.anchor {
                 // Standard case.
-                let cursor_start = prev_grapheme_boundary(text, range.head);
-                // non block cursors look like they exclude the cursor
-                let selection_end =
-                    if selection_is_primary && !cursor_is_block && mode != Mode::Insert {
-                        range.head
-                    } else {
-                        cursor_start
-                    };
+                let (cursor_start, cursor_end) = if insert_placeholder {
+                    (range.head, next_grapheme_boundary(text, range.head))
+                } else {
+                    (prev_grapheme_boundary(text, range.head), range.head)
+                };
+                let selection_end = if insert_placeholder
+                    || (mode != Mode::Insert && selection_is_primary && !cursor_is_block)
+                {
+                    range.head
+                } else {
+                    cursor_start
+                };
                 spans.push((selection_scope, range.anchor..selection_end));
                 // add software block cursors (secondary cursors always use them)
                 // the primary cursor is drawn by the terminal when it is unfocused or hardware-backed
                 if !selection_is_primary || (draw_software_cursor && is_terminal_focused) {
-                    spans.push((cursor_scope, cursor_start..range.head));
+                    spans.push((cursor_scope, cursor_start..cursor_end));
                 }
             } else {
                 // Reverse case.
@@ -712,9 +851,8 @@ impl EditorView {
                     spans.push((cursor_scope, range.head..cursor_end));
                 }
                 // non block cursors look like they exclude the cursor
-                let selection_start = if selection_is_primary
-                    && !cursor_is_block
-                    && !(mode == Mode::Insert && cursor_end == range.anchor)
+                let selection_start = if insert_placeholder
+                    || (mode != Mode::Insert && selection_is_primary && !cursor_is_block)
                 {
                     range.head
                 } else {
@@ -780,33 +918,40 @@ impl EditorView {
             .try_get("ui.bufferline")
             .unwrap_or_else(|| editor.theme.get("ui.statusline.inactive"));
 
-        // Active tabs are bold and never inherit the underline some themes
-        // attach to statusline/bufferline scopes.
+        // Tabs never inherit the underline some themes attach to
+        // statusline/bufferline scopes.
         bufferline_active.underline_style = None;
         bufferline_active.underline_color = None;
         bufferline_active.add_modifier.remove(Modifier::ITALIC);
-        bufferline_active.add_modifier.insert(Modifier::BOLD);
 
-        // Keep the current tab opaque even if a generated theme forgot to give
-        // the active scope a background. Fall back to a lightened bar color so
-        // the active tab is still visibly lighter than the inactive bar.
+        // A transparent bar (`ui.bufferline.background` without a bg) lets the
+        // wallpaper show through; in that case only use backgrounds explicitly
+        // set on the tab scopes, not inferred ones.
+        let transparent_bar = bar_bg.is_none();
         let active_bg = bufferline_active
             .bg
             .filter(|color| *color != Color::Reset)
-            .or_else(|| bar_bg.and_then(|color| crate::ui::lighten(color, 0.15)))
             .or_else(|| {
-                editor
-                    .theme
-                    .try_get("ui.statusline")
-                    .and_then(|style| style.bg)
-                    .filter(|color| *color != Color::Reset)
+                if transparent_bar {
+                    None
+                } else {
+                    bar_bg
+                        .and_then(|color| crate::ui::lighten(color, 0.15))
+                        .or_else(|| {
+                            editor
+                                .theme
+                                .try_get("ui.statusline")
+                                .and_then(|style| style.bg)
+                                .filter(|color| *color != Color::Reset)
+                        })
+                }
             });
         if let Some(bg) = active_bg {
             bufferline_active = bufferline_active.bg(bg);
         }
 
-        // Inactive tabs use the dark bar background. Do not lighten it: the
-        // active tab is the one that should stand out.
+        // Inactive tabs use the bar background unless the theme gives them
+        // their own background.
         let inactive_bg = bufferline_inactive
             .bg
             .filter(|color| *color != Color::Reset)
@@ -816,12 +961,15 @@ impl EditorView {
             bufferline_inactive = bufferline_inactive.bg(bg);
         }
 
-        let mut indicator_style = editor
+        let mut separator_style = editor
             .theme
-            .try_get("ui.bufferline.indicator")
-            .unwrap_or_else(|| editor.theme.get("markup.heading"));
-        indicator_style.underline_style = None;
-        indicator_style.underline_color = None;
+            .try_get("ui.bufferline.separator")
+            .unwrap_or_else(|| editor.theme.get("ui.text.inactive"));
+        separator_style.underline_style = None;
+        separator_style.underline_color = None;
+        // Separators must not inherit the tab label's italic/bold.
+        separator_style.add_modifier = Modifier::empty();
+        separator_style.sub_modifier = Modifier::BOLD | Modifier::ITALIC;
 
         let mut modified_style = editor
             .theme
@@ -845,12 +993,11 @@ impl EditorView {
             }
         };
 
-        // Fixed tab geometry: a 24-cell tab with a 1-cell left indicator,
-        // a 20-cell label area, a 1-cell gap, the modified dot and a 1-cell
-        // right padding. Long names are shortened to fit the 20-cell label.
-        const TAB_WIDTH: usize = 24;
-        const TAB_CHROME: usize = 4;
-        const TAB_LABEL_WIDTH: usize = TAB_WIDTH - TAB_CHROME;
+        // Fixed tab geometry: a 20-cell tab with a 1-cell separator on the
+        // left, a centered label, the modified dot and a 1-cell right padding.
+        // Long names are shortened to 10 characters plus `...` (13 cells).
+        const TAB_WIDTH: usize = 20;
+        const TAB_LABEL_MAX: usize = 13;
         let tab_width = TAB_WIDTH;
         let mut x = viewport.x;
         let current_doc = view!(editor).doc;
@@ -872,24 +1019,20 @@ impl EditorView {
             // Fill the whole tab so the active background is continuous.
             surface.set_stringn(x, viewport.y, &" ".repeat(width), width, style);
 
-            // Thin left accent on the active tab.
-            if is_active && width > 0 {
-                let mut indicator = indicator_style;
-                indicator.bg = style.bg;
-                surface.set_stringn(x, viewport.y, "▏", 1, indicator);
+            // Muted separator between tabs (not at the far left edge).
+            if x > viewport.x && width > 0 {
+                let mut separator = separator_style;
+                separator.bg = style.bg;
+                surface.set_stringn(x, viewport.y, "│", 1, separator);
             }
 
-            // Center the filename in the label area. Names that do not fit
-            // are shortened and end with ` ...`.
-            let label_area = TAB_LABEL_WIDTH;
-            let label = Self::fit_tab_label(&tab_label(doc), label_area);
-            let pad = label_area.saturating_sub(label.width());
+            // Center the filename across the whole tab.
+            let label = Self::fit_tab_label(&tab_label(doc), TAB_LABEL_MAX);
+            let pad = tab_width.saturating_sub(label.width());
             let left = pad / 2;
-            let right = pad - left;
-            let label_text = format!("{}{}{}", " ".repeat(left), label, " ".repeat(right));
-            let visible_label = width.saturating_sub(1).min(label_area);
+            let visible_label = width.saturating_sub(left).min(label.width());
             if visible_label > 0 {
-                surface.set_stringn(x + 1, viewport.y, &label_text, visible_label, style);
+                surface.set_stringn(x + left as u16, viewport.y, &label, visible_label, style);
             }
 
             // Colored modified marker with one cell of right padding.
@@ -928,8 +1071,8 @@ impl EditorView {
     /// Fit a filename into `max_width` cells. Overflowing titles drop the
     /// final four cells and end with the hardcoded ` ...` suffix.
     fn fit_tab_label(text: &str, max_width: usize) -> String {
-        const SUFFIX: &str = " ...";
-        const SUFFIX_WIDTH: usize = 4;
+        const SUFFIX: &str = "...";
+        const SUFFIX_WIDTH: usize = 3;
         if max_width == 0 {
             return String::new();
         }
@@ -937,7 +1080,7 @@ impl EditorView {
             return text.to_string();
         }
         if max_width <= SUFFIX_WIDTH {
-            return Self::truncate_to_width("...", max_width);
+            return Self::truncate_to_width(SUFFIX, max_width);
         }
         let mut out = Self::truncate_to_width(text, max_width - SUFFIX_WIDTH);
         out.push_str(SUFFIX);
@@ -2086,11 +2229,15 @@ mod bufferline_tests {
     use helix_core::unicode::width::UnicodeWidthStr;
 
     #[test]
-    fn long_tab_labels_end_with_the_hardcoded_suffix() {
+    fn long_tab_labels_end_with_ellipsis() {
         assert_eq!(EditorView::fit_tab_label("short.md", 20), "short.md");
         assert_eq!(
+            EditorView::fit_tab_label("3type_sockaddr.txt", 13),
+            "3type_sock..."
+        );
+        assert_eq!(
             EditorView::fit_tab_label("very-long-file-name.md", 12),
-            "very-lon ..."
+            "very-long..."
         );
         assert_eq!(EditorView::fit_tab_label("anything", 1), ".");
         assert_eq!(EditorView::fit_tab_label("anything", 0), "");
@@ -2099,7 +2246,7 @@ mod bufferline_tests {
     #[test]
     fn tab_overflow_keeps_wide_graphemes_intact() {
         let fitted = EditorView::fit_tab_label("ノートブック.md", 6);
-        assert!(fitted.ends_with(" ..."));
+        assert!(fitted.ends_with("..."));
         assert!(fitted.width() <= 6);
     }
 }

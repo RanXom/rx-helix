@@ -409,6 +409,8 @@ impl MappableCommand {
         file_picker_in_current_buffer_directory, "Open file picker at current buffer's directory",
         file_picker_in_current_directory, "Open file picker at current working directory",
         create_file, "Create a new file from a path prompt",
+        man_page, "Open a man page",
+        man_picker, "Browse and open man pages",
         file_explorer, "Open file explorer in workspace root",
         file_explorer_in_current_buffer_directory, "Open file explorer at current buffer's directory",
         file_explorer_in_current_directory, "Open file explorer at current working directory",
@@ -3139,13 +3141,20 @@ fn ensure_selections_forward(cx: &mut Context) {
     doc.set_selection(view.id, selection);
 }
 
-fn enter_insert_mode(cx: &mut Context) {
+fn enter_insert_mode(cx: &mut Context) -> bool {
+    if current_ref!(cx.editor).1.man_page {
+        cx.editor.set_error("man pages are read-only");
+        return false;
+    }
     cx.editor.mode = Mode::Insert;
+    true
 }
 
 // inserts at the start of each selection
 fn insert_mode(cx: &mut Context) {
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let (view, doc) = current!(cx.editor);
 
     log::trace!(
@@ -3164,7 +3173,9 @@ fn insert_mode(cx: &mut Context) {
 
 // inserts at the end of each selection
 fn append_mode(cx: &mut Context) {
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let (view, doc) = current!(cx.editor);
     doc.restore_cursor = true;
     let text = doc.text().slice(..);
@@ -3268,6 +3279,395 @@ fn create_file(cx: &mut Context) {
     )
     .floating("Create File");
     cx.push_layer(Box::new(prompt));
+}
+
+fn man_page(cx: &mut Context) {
+    let (view, doc) = current_ref!(cx.editor);
+    let text = doc.text().slice(..);
+    let selection = doc.selection(view.id).primary();
+    let selected: String = text.slice(selection.from()..selection.to()).into();
+    let word = if selected.chars().count() > 1 && !selected.chars().any(char::is_whitespace) {
+        selected
+    } else {
+        man_word_at(text, selection.cursor(text))
+    };
+
+    let prompt = Prompt::new(
+        Cow::Borrowed(""),
+        None,
+        ui::completers::none,
+        |cx: &mut compositor::Context, input: &str, event: PromptEvent| {
+            if event != PromptEvent::Validate {
+                return;
+            }
+            if let Err(err) = open_man_page(cx.editor, input) {
+                cx.editor.set_error(format!("man: {err}"));
+            }
+        },
+    )
+    .floating("Man Page")
+    .with_line(word, cx.editor);
+    cx.push_layer(Box::new(prompt));
+}
+
+#[derive(Clone)]
+struct ManPage {
+    name: String,
+    section: String,
+    description: String,
+}
+
+fn man_picker(cx: &mut Context) {
+    let pages = load_man_pages();
+    if pages.is_empty() {
+        cx.editor.set_error("man: no man pages found");
+        return;
+    }
+
+    let columns = [
+        PickerColumn::new("page", |page: &ManPage, _| {
+            format!("{}({})", page.name, page.section).into()
+        }),
+        PickerColumn::new("description", |page: &ManPage, _| {
+            page.description.clone().into()
+        }),
+    ];
+    let picker = Picker::new(columns, 0, pages, (), |cx, page, _action| {
+        let spec = format!("{} {}", page.section, page.name);
+        if let Err(err) = open_man_page(cx.editor, &spec) {
+            cx.editor.set_error(format!("man: {err}"));
+        }
+    })
+    .with_centered_title("Man Pages")
+    .with_help("<CR> open");
+    cx.push_layer(Box::new(overlaid(picker)));
+}
+
+/// List man pages from the `man -k` (apropos) index.
+fn load_man_pages() -> Vec<ManPage> {
+    let output = std::process::Command::new("man")
+        .args(["-k", "."])
+        .env("MANPAGER", "cat")
+        .env("PAGER", "cat")
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pages = Vec::new();
+    for line in text.lines() {
+        let Some(open) = line.find(" (") else {
+            continue;
+        };
+        let Some(close_rel) = line[open + 2..].find(')') else {
+            continue;
+        };
+        let close = open + 2 + close_rel;
+        let name = line[..open].trim();
+        let section = line[open + 2..close].trim();
+        let description = line[close + 1..].trim().trim_start_matches('-').trim();
+        if name.is_empty() || section.is_empty() {
+            continue;
+        }
+        pages.push(ManPage {
+            name: name.to_string(),
+            section: section.to_string(),
+            description: description.to_string(),
+        });
+    }
+    pages
+}
+
+/// Characters allowed in a man page name (name(1), git-commit, printf, ...).
+fn is_man_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+')
+}
+
+fn man_word_at(text: helix_core::RopeSlice, cursor: usize) -> String {
+    let mut start = cursor;
+    while start > 0 && is_man_name_char(text.char(start - 1)) {
+        start -= 1;
+    }
+    let mut end = cursor;
+    while end < text.len_chars() && is_man_name_char(text.char(end)) {
+        end += 1;
+    }
+    text.slice(start..end).to_string()
+}
+
+fn sanitize_man_name(page: &str) -> String {
+    let name: String = page
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "page".to_string()
+    } else {
+        name
+    }
+}
+
+/// Strip backspace overstrikes (bold/underline) and ANSI escapes from man output.
+fn clean_man_output(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+            }
+            '\u{8}' => {
+                out.pop();
+            }
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+
+    // The formatted output is generated with a very wide MANWIDTH so prose
+    // can soft-wrap responsively; the groff header and footer are laid out
+    // across that width, so collapse their padding runs.
+    let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
+    if let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) {
+        lines[first] = lines[first]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    if let Some(last) = lines.iter().rposition(|line| !line.trim().is_empty()) {
+        if last != 0 {
+            lines[last] = lines[last].split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
+    lines.join("\n")
+}
+
+/// Render a man page at `width` columns. Uses the view width so groff lays
+/// out tables and prose for the current window; falls back to the traditional
+/// width when the system `man` does not support the groff flags.
+fn render_man_page(page: &str, width: u16, fallback_width: usize) -> anyhow::Result<String> {
+    let width = width.max(40);
+    let mut command = std::process::Command::new("man");
+    command
+        .env("MANPAGER", "cat")
+        .env("PAGER", "cat")
+        .env("MANWIDTH", width.to_string())
+        .args(["--no-hyphenation", "--no-justification"]);
+    for arg in page.split_whitespace() {
+        command.arg(arg);
+    }
+    let mut output = command
+        .output()
+        .with_context(|| format!("running `man {page}`"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        let unknown_option = [
+            "unknown option",
+            "invalid option",
+            "unrecognized option",
+            "illegal option",
+        ]
+        .iter()
+        .any(|needle| stderr.contains(needle));
+        if unknown_option {
+            let mut fallback = std::process::Command::new("man");
+            fallback.env("MANPAGER", "cat").env("PAGER", "cat");
+            if fallback_width > 0 {
+                fallback.env("MANWIDTH", fallback_width.to_string());
+            }
+            for arg in page.split_whitespace() {
+                fallback.arg(arg);
+            }
+            output = fallback
+                .output()
+                .with_context(|| format!("running `man {page}`"))?;
+        }
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no such manual page");
+        bail!("{message}");
+    }
+
+    let text = clean_man_output(&output.stdout);
+    if text.trim().is_empty() {
+        bail!("no manual page found for '{page}'");
+    }
+    Ok(text)
+}
+
+fn man_cache_path(page: &str) -> std::path::PathBuf {
+    helix_loader::cache_dir()
+        .join("man")
+        .join(format!("{}.txt", sanitize_man_name(page)))
+}
+
+/// Replace a man buffer's text, bypassing the read-only guard for the internal
+/// refresh transaction. Keeps the cursor line when `preserve_line` is set.
+fn replace_man_content(editor: &mut Editor, doc_id: DocumentId, text: String, preserve_line: bool) {
+    let Some(view_id) = editor
+        .tree
+        .views()
+        .find(|(view, _)| view.doc == doc_id)
+        .map(|(view, _)| view.id)
+    else {
+        return;
+    };
+    let old_line = if preserve_line {
+        let doc = &editor.documents[&doc_id];
+        Some(
+            doc.selection(view_id)
+                .primary()
+                .cursor_line(doc.text().slice(..)),
+        )
+    } else {
+        None
+    };
+
+    let view = editor.tree.get_mut(view_id);
+    let doc = editor.documents.get_mut(&doc_id).unwrap();
+    let len = doc.text().len_chars();
+    let transaction = Transaction::change(doc.text(), std::iter::once((0, len, Some(text.into()))));
+    let was_man_page = doc.man_page;
+    doc.man_page = false;
+    doc.apply(&transaction, view_id);
+    doc.append_changes_to_history(view);
+    doc.reset_modified();
+    doc.man_page = was_man_page;
+
+    if let Some(line) = old_line {
+        let text = doc.text().slice(..);
+        let line = line.min(text.len_lines().saturating_sub(1));
+        let pos = text.line_to_char(line);
+        doc.set_selection(view_id, Selection::point(pos));
+    }
+}
+
+fn open_man_page(editor: &mut Editor, input: &str) -> anyhow::Result<()> {
+    let page = input.trim();
+    if page.is_empty() {
+        bail!("page name is required");
+    }
+    let fallback_width = editor.config().text_width;
+    let width = {
+        let (view, doc) = current_ref!(editor);
+        view.inner_width(doc).max(40)
+    };
+
+    let text = render_man_page(page, width, fallback_width)?;
+    let path = man_cache_path(page);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, &text)?;
+
+    let was_open = editor.document_id_by_path(&path).is_some();
+    let doc_id = editor.open(&path, Action::Replace)?;
+    if was_open {
+        replace_man_content(editor, doc_id, text, false);
+    }
+
+    let loader = editor.syn_loader.load();
+    {
+        let (view, doc) = current!(editor);
+        doc.man_page = true;
+        doc.man_source = Some(page.to_string());
+        doc.man_width = width;
+        doc.readonly = true;
+        if let Err(err) = doc.set_language_by_language_id("man", &loader) {
+            log::debug!("man: cannot set the man language: {err}");
+        }
+        doc.set_selection(view.id, Selection::point(0));
+        align_view(doc, view, Align::Top);
+    }
+    editor.mode = Mode::Normal;
+
+    // The gutter width depends on the rendered line count, so the actual text
+    // width can differ from the estimate. Re-render once if needed.
+    let actual_width = {
+        let (view, doc) = current_ref!(editor);
+        view.inner_width(doc).max(40)
+    };
+    if (actual_width as i32 - width as i32).abs() > 2 {
+        if let Ok(actual_text) = render_man_page(page, actual_width, fallback_width) {
+            std::fs::write(&path, &actual_text)?;
+            replace_man_content(editor, doc_id, actual_text, false);
+            if let Some(doc) = editor.documents.get_mut(&doc_id) {
+                doc.man_width = actual_width;
+                doc.man_page = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refresh man buffers whose view width changed (called from the idle handler).
+pub(crate) fn refresh_man_pages(editor: &mut Editor) -> bool {
+    let fallback_width = editor.config().text_width;
+    let mut updates = Vec::new();
+    for (view, _) in editor.tree.views() {
+        let Some(doc) = editor.documents.get(&view.doc) else {
+            continue;
+        };
+        if !doc.man_page {
+            continue;
+        }
+        let Some(source) = doc.man_source.clone() else {
+            continue;
+        };
+        let width = view.inner_width(doc).max(40);
+        if (width as i32 - doc.man_width as i32).abs() > 2
+            && !updates.iter().any(|(id, _, _, _)| *id == doc.id())
+        {
+            updates.push((doc.id(), width, source, doc.man_width));
+        }
+    }
+
+    let refreshed = !updates.is_empty();
+    for (doc_id, width, source, old_width) in updates {
+        match render_man_page(&source, width, fallback_width) {
+            Ok(text) => {
+                let path = man_cache_path(&source);
+                if let Err(err) = std::fs::write(&path, &text) {
+                    log::warn!("man: cannot update cache {}: {err}", path.display());
+                    continue;
+                }
+                replace_man_content(editor, doc_id, text, true);
+                if let Some(doc) = editor.documents.get_mut(&doc_id) {
+                    doc.man_width = width;
+                    doc.man_page = true;
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "man: cannot re-render {} at {width} (was {old_width}): {err}",
+                    source
+                );
+            }
+        }
+    }
+    refreshed
 }
 
 fn file_explorer(cx: &mut Context) {
@@ -3745,7 +4145,9 @@ fn insert_at_line_end(cx: &mut Context) {
 // If the line is not empty, move the cursor to the specified fallback position.
 fn insert_with_indent(cx: &mut Context, cursor_fallback: IndentFallbackPos) {
     let was_select_mode = cx.editor.mode == Mode::Select;
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
 
     let (view, doc) = current!(cx.editor);
     let loader = cx.editor.syn_loader.load();
@@ -3925,7 +4327,9 @@ fn continued_line_comment_token<'a>(
 
 fn open(cx: &mut Context, open: Open, comment_continuation: CommentContinuation) {
     let count = cx.count();
-    enter_insert_mode(cx);
+    if !enter_insert_mode(cx) {
+        return;
+    }
     let config = cx.editor.config();
     let (view, doc) = current!(cx.editor);
     let loader = cx.editor.syn_loader.load();
@@ -4190,6 +4594,10 @@ fn goto_last_modified_file(cx: &mut Context) {
 }
 
 fn select_mode(cx: &mut Context) {
+    if current_ref!(cx.editor).1.man_page {
+        cx.editor.set_error("man pages are read-only");
+        return;
+    }
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
 
@@ -7642,5 +8050,25 @@ fn lsp_or_syntax_workspace_symbol_picker(cx: &mut Context) {
         lsp::workspace_symbol_picker(cx);
     } else {
         syntax_workspace_symbol_picker(cx);
+    }
+}
+
+#[cfg(test)]
+mod man_tests {
+    use super::{clean_man_output, sanitize_man_name};
+
+    #[test]
+    fn man_output_strips_overstrikes_and_escapes() {
+        assert_eq!(clean_man_output(b"p\x08pr\x08rintf"), "printf");
+        assert_eq!(clean_man_output(b"_\x08u_\x08n_\x08d_\x08e_\x08r"), "under");
+        assert_eq!(clean_man_output(b"\x1b[1mbold\x1b[0m"), "bold");
+        assert_eq!(clean_man_output(b"a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn man_names_are_sanitized() {
+        assert_eq!(sanitize_man_name("printf(3)"), "printf_3_");
+        assert_eq!(sanitize_man_name("../etc/passwd"), ".._etc_passwd");
+        assert_eq!(sanitize_man_name(""), "page");
     }
 }

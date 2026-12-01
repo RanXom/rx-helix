@@ -52,6 +52,20 @@ impl ActiveSnippet {
         is_subset::<false>(self.ranges.iter().copied(), new_selection.range_bounds())
     }
 
+    /// Whether `range` is exactly one of the currently active tabstop ranges.
+    ///
+    /// Used by the renderer to tell a highlighted snippet placeholder apart
+    /// from an ordinary insert-mode cursor (which is also a small range).
+    pub fn is_active_tabstop(&self, range: crate::selection::Range) -> bool {
+        let (start, end) = (range.from(), range.to());
+        self.active_tabstops.iter().any(|idx| {
+            self[*idx]
+                .ranges
+                .iter()
+                .any(|tabstop| tabstop.start == start && tabstop.end == end)
+        })
+    }
+
     pub fn tabstops(&self) -> impl Iterator<Item = &Tabstop> {
         self.tabstops.iter()
     }
@@ -328,6 +342,26 @@ mod tests {
         let previous = active.prev_tabstop(&current).unwrap();
         let selected = previous.primary();
         assert_eq!(doc.slice(selected.from()..selected.to()), "xy");
+    }
+
+    #[test]
+    fn active_tabstop_matches_only_the_placeholder_range() {
+        let snippet = Snippet::parse("for ${1:value} in ${2:iterable}:").unwrap();
+        let mut doc = Rope::from("\n");
+        let (transaction, _, rendered) = snippet.render(
+            &doc,
+            &Selection::point(0),
+            |_| (0, 0),
+            &mut SnippetRenderCtx::test_ctx(),
+        );
+        assert!(transaction.apply(&mut doc));
+        let active = ActiveSnippet::new(rendered).unwrap();
+
+        let placeholder = active.tabstop_selection(0, Direction::Forward).primary();
+        assert!(active.is_active_tabstop(placeholder));
+        // An insert-mode cursor is a one-grapheme range, not a placeholder.
+        let cursor = crate::selection::Range::new(placeholder.from(), placeholder.from() + 1);
+        assert!(!active.is_active_tabstop(cursor));
     }
 
     #[test]
