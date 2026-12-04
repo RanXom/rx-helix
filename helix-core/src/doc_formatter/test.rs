@@ -83,6 +83,31 @@ fn softwrap_indentation() {
 }
 
 #[test]
+fn annotation_managed_lines_skip_softwrap() {
+    let text =
+        "short line\nthis line is much longer than the viewport and would normally wrap\nnext\n";
+    let mut annotations = TextAnnotations::default();
+    annotations.add_no_wrap_lines([1]);
+    let text_fmt = TextFormat::new_test(true);
+    let formatter =
+        DocumentFormatter::new_at_prev_checkpoint(text.into(), &text_fmt, &annotations, 0);
+    let mut first_on_line_two = true;
+    for grapheme in formatter {
+        match grapheme.line_idx {
+            1 => assert_eq!(grapheme.visual_pos.row, 1, "line 1 must not wrap"),
+            2 => {
+                assert_eq!(grapheme.visual_pos.row, 2, "line 2 follows the raw line");
+                if first_on_line_two {
+                    assert_eq!(grapheme.visual_pos.col, 0, "wrapping state resets");
+                    first_on_line_two = false;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn long_word_softwrap() {
     assert_eq!(
         softwrap_text("\t\txxxx1xxxx2xxxx3xxxx4xxxx5xxxx6xxxx7xxxx8xxxx9xxx\n"),

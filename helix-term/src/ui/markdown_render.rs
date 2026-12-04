@@ -8,9 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use helix_core::graphemes::grapheme_width;
+use helix_core::text_annotations::{LineAnnotation, TextAnnotations};
 use helix_core::unicode::width::{UnicodeWidthChar, UnicodeWidthStr};
 use helix_view::graphics::{Color, Modifier, Rect, Style, UnderlineStyle};
-use helix_view::{editor::MarkdownLinkIcon, Document, DocumentId, Theme, View};
+use helix_view::{
+    editor::{CursorCache, MarkdownLinkIcon},
+    Document, DocumentId, Theme, View,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::document::{LinePos, TextRenderer};
 use crate::ui::text_decorations::Decoration;
@@ -50,6 +55,14 @@ pub struct MarkdownRender {
     selected_lines: HashSet<usize>,
     /// Code fence lines folded away because the cursor is not on them.
     hidden_lines: HashSet<usize>,
+    /// In insert mode the cursor line is raw Markdown, including table rows,
+    /// so the caret and snippet placeholders line up with what is being typed.
+    raw_tables: bool,
+    /// Extra visual lines reserved by wrapped table rows.
+    table_extra_lines: HashMap<usize, usize>,
+    /// Table rows whose layout is handled by this renderer. They must not be
+    /// soft-wrapped again by the document formatter.
+    no_wrap_lines: HashSet<usize>,
 }
 
 #[derive(Default)]
@@ -66,6 +79,9 @@ struct LineRender {
     rule: Option<Style>,
     fence: Option<FenceRender>,
     table: Option<TableKind>,
+    /// Continuation visual lines for a table row whose cells wrap. Each entry
+    /// is one visual line of paints below the row's first line.
+    table_wrap: Vec<Vec<Paint>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +115,55 @@ struct TableLayout {
     indent: usize,
     header: usize,
     end: usize,
+}
+
+/// Reserves additional visual lines after table rows whose cells wrap.
+struct TableLineAnnotation {
+    /// Document line -> number of extra visual lines.
+    extra_lines: HashMap<usize, usize>,
+}
+
+impl LineAnnotation for TableLineAnnotation {
+    fn insert_virtual_lines(
+        &mut self,
+        _line_end_char_idx: usize,
+        _line_end_visual_pos: helix_core::Position,
+        doc_line: usize,
+    ) -> helix_core::Position {
+        let extra = self.extra_lines.get(&doc_line).copied().unwrap_or(0);
+        helix_core::Position::new(extra, 0)
+    }
+}
+
+/// Keeps the cursor visible when it sits past the viewport on a rendered
+/// table row. The row's raw text is longer than the wrapped layout, so the
+/// regular cursor decoration cannot place it. Clamp it to the table's right
+/// edge on the row's first visual line instead of hiding it entirely.
+pub struct TableCursor<'a> {
+    cache: &'a CursorCache,
+    line: usize,
+    column: usize,
+    width: usize,
+    right_edge: usize,
+    horizontal_offset: usize,
+}
+
+impl Decoration for TableCursor<'_> {
+    fn decorate_line_end(&mut self, _renderer: &mut TextRenderer, pos: LinePos) {
+        if pos.doc_line != self.line
+            || self.column < self.width.saturating_add(self.horizontal_offset)
+        {
+            return;
+        }
+        let column = self
+            .right_edge
+            .saturating_sub(1)
+            .saturating_sub(self.horizontal_offset);
+        self.cache.set(Some(helix_core::Position::new(
+            pos.visual_line as usize,
+            column,
+        )));
+    }
 }
 
 /// Code fence lines are folded away unless the cursor is on them or they are
@@ -358,12 +423,12 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
         state.callout = None;
     }
 
+    let unordered = content_indent < chars.len()
+        && matches!(chars[content_indent], '-' | '*' | '+')
+        && chars.get(content_indent + 1) == Some(&' ');
     if task_list(&chars, content_indent).is_some() {
         update_list_indent(&mut state.list_indents, content_indent);
-    } else if content_indent < chars.len()
-        && matches!(chars[content_indent], '-' | '*' | '+')
-        && chars.get(content_indent + 1) == Some(&' ')
-    {
+    } else if unordered || ordered_list_marker(&chars, content_indent).is_some() {
         line_meta.list_level = Some(update_list_indent(&mut state.list_indents, content_indent));
     }
 
@@ -372,8 +437,18 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
 
 impl MarkdownRender {
     /// Prepare rendering data for the visible section of a markdown document.
-    pub fn prepare(doc: &Document, view: &View, anchor: usize, height: u16, theme: &Theme) -> Self {
-        let mut render = Self::default();
+    pub fn prepare(
+        doc: &Document,
+        view: &View,
+        anchor: usize,
+        height: u16,
+        theme: &Theme,
+        raw_tables: bool,
+    ) -> Self {
+        let mut render = Self {
+            raw_tables,
+            ..Self::default()
+        };
         if doc.language_name() != Some("markdown") {
             return render;
         }
@@ -567,14 +642,18 @@ impl MarkdownRender {
                 (table_kinds.get(&line_idx), table_layouts.get(&line_idx))
             {
                 if visible {
-                    let line_render = render.lines.entry(line_idx).or_default();
-                    line_render.table = Some(*kind);
+                    // Only the edited row stays raw in insert mode; the rest
+                    // of the table keeps its rendered, wrapped layout.
+                    let raw = render.raw_tables
+                        && (line_idx == render.cursor_line
+                            || render.selected_lines.contains(&line_idx));
+                    let mut rows = Vec::new();
                     if *kind == TableKind::Delimiter {
-                        line_render.paints.push(Paint {
+                        rows.push(vec![Paint {
                             col: layout.indent,
                             text: format_table_separator(&layout.columns),
                             style: table_head_style,
-                        });
+                        }]);
                     } else {
                         let cells = table_cells(line);
                         let (text_style, border_style) = if *kind == TableKind::Header {
@@ -582,8 +661,7 @@ impl MarkdownRender {
                         } else {
                             (table_body_style, table_body_style)
                         };
-                        paint_table_row(
-                            line_render,
+                        rows = paint_table_row(
                             layout.indent,
                             &cells,
                             &layout.columns,
@@ -594,6 +672,21 @@ impl MarkdownRender {
                             link_icon_style,
                             &link_custom,
                         );
+                    }
+                    let extra = rows.len().saturating_sub(1);
+                    let mut rows = rows.into_iter();
+                    let first = rows.next().unwrap_or_default();
+                    let continuation: Vec<Vec<Paint>> =
+                        if raw { Vec::new() } else { rows.collect() };
+                    let line_render = render.lines.entry(line_idx).or_default();
+                    line_render.table = Some(*kind);
+                    line_render.paints = first;
+                    line_render.table_wrap = continuation;
+                    if !raw {
+                        render.no_wrap_lines.insert(line_idx);
+                        if extra > 0 {
+                            render.table_extra_lines.insert(line_idx, extra);
+                        }
                     }
                 }
                 continue;
@@ -774,6 +867,31 @@ impl MarkdownRender {
                 }
             }
 
+            // Ordered lists: `1. item` / `2) item`. Keep the number and color
+            // it like the unordered bullets.
+            if !handled_block {
+                if let Some(marker_len) = ordered_list_marker(&chars, indent) {
+                    if visible {
+                        let marker: String = chars[indent..indent + marker_len].iter().collect();
+                        render
+                            .lines
+                            .entry(line_idx)
+                            .or_default()
+                            .paints
+                            .push(Paint {
+                                col: display_col(&chars, indent, tab_width),
+                                text: marker,
+                                style: list_style,
+                            });
+                        inline_skip = indent + marker_len;
+                    }
+                    handled_block = true;
+                    if !visible {
+                        continue;
+                    }
+                }
+            }
+
             // Horizontal rules.
             if !handled_block && indent < chars.len() {
                 let trimmed = &chars[indent..];
@@ -825,15 +943,74 @@ impl MarkdownRender {
         self.hidden_lines.iter().copied()
     }
 
+    /// Apply every formatter directive this renderer needs: folded fence
+    /// lines, unwrapped table rows, and the virtual lines that carry wrapped
+    /// table cells. Render and mouse-hit-testing must use the same set.
+    pub fn apply_annotations(&self, annotations: &mut TextAnnotations<'_>) {
+        annotations.add_hidden_lines(self.hidden_lines());
+        annotations.add_no_wrap_lines(self.no_wrap_lines.iter().copied());
+        if !self.table_extra_lines.is_empty() {
+            annotations.prepend_line_annotation(Box::new(TableLineAnnotation {
+                extra_lines: self.table_extra_lines.clone(),
+            }));
+        }
+    }
+
+    /// Build the cursor fallback for a rendered table row whose raw cursor
+    /// column lies outside the viewport.
+    pub fn cursor_marker<'a>(
+        &self,
+        doc: &Document,
+        cursor: usize,
+        cache: &'a CursorCache,
+        width: usize,
+        horizontal_offset: usize,
+    ) -> Option<TableCursor<'a>> {
+        let text = doc.text().slice(..);
+        let line = text.char_to_line(cursor.min(text.len_chars()));
+        if !self.no_wrap_lines.contains(&line) {
+            return None;
+        }
+        let line_start = text.line_to_char(line);
+        let chars: Vec<char> = text.line(line).chars().collect();
+        let offset = cursor.saturating_sub(line_start).min(chars.len());
+        let column = display_col(&chars, offset, doc.tab_width().max(1));
+        let right_edge = self
+            .lines
+            .get(&line)
+            .and_then(|render| {
+                render
+                    .paints
+                    .iter()
+                    .map(|paint| paint.col + paint.text.width())
+                    .max()
+            })
+            .unwrap_or(width)
+            .min(width);
+        (column >= width.saturating_add(horizontal_offset)).then_some(TableCursor {
+            cache,
+            line,
+            column,
+            width,
+            right_edge,
+            horizontal_offset,
+        })
+    }
+
     fn concealed(&self, doc_line: usize) -> bool {
-        if self
+        let is_table = self
             .lines
             .get(&doc_line)
-            .is_some_and(|line| line.table.is_some())
-        {
-            return false;
+            .is_some_and(|line| line.table.is_some());
+        let is_active_line =
+            doc_line == self.cursor_line || self.selected_lines.contains(&doc_line);
+        if is_table {
+            // Table rows stay rendered while navigating (so inline formatting
+            // remains visible), but show raw Markdown while editing so the
+            // cursor and snippet placeholders align with the typed text.
+            return self.raw_tables && is_active_line;
         }
-        doc_line == self.cursor_line || self.selected_lines.contains(&doc_line)
+        is_active_line
     }
 }
 
@@ -943,6 +1120,31 @@ impl Decoration for MarkdownRender {
                 }
             }
         }
+    }
+
+    fn render_virt_lines(
+        &mut self,
+        renderer: &mut TextRenderer,
+        pos: LinePos,
+        virt_off: helix_core::Position,
+    ) -> helix_core::Position {
+        let Some(line) = self.lines.get(&pos.doc_line) else {
+            return helix_core::Position::new(0, 0);
+        };
+        for (offset, paints) in line.table_wrap.iter().enumerate() {
+            let row = LinePos {
+                first_visual_line: false,
+                doc_line: pos.doc_line,
+                visual_line: pos
+                    .visual_line
+                    .saturating_add(virt_off.row as u16)
+                    .saturating_add(offset as u16),
+            };
+            for paint in paints {
+                draw_paint(renderer, row, paint);
+            }
+        }
+        helix_core::Position::new(line.table_wrap.len(), 0)
     }
 
     fn reset_pos(&mut self, char_idx: usize) -> usize {
@@ -1143,12 +1345,16 @@ fn parse_table_layout(
     })
 }
 
-/// Shrink column padding until the table fits the text viewport. Wrapping a
-/// cell would require extra visual lines, so prefer a tighter table over
-/// clipping the rightmost columns.
+/// Fit table columns into the text viewport. Padding is removed first; when
+/// the content itself is too wide, columns are capped and their cell content
+/// wraps onto extra visual lines instead of being clipped.
 fn fit_table_columns(columns: &mut [TableColumn], available_width: usize, indent: usize) {
     let separators = columns.len() + 1;
     let field_space = available_width.saturating_sub(indent + separators);
+    let original_padding: Vec<(usize, usize)> = columns
+        .iter()
+        .map(|column| (column.padding_left, column.padding_right))
+        .collect();
     let mut total: usize = columns.iter().map(|column| column.width).sum();
     while total > field_space {
         let Some(column) = columns
@@ -1174,12 +1380,69 @@ fn fit_table_columns(columns: &mut [TableColumn], available_width: usize, indent
         column.width -= 1;
         total -= 1;
     }
-    // Content wider than the viewport can only be clipped, but keep the
-    // column widths at least as wide as their content.
-    for column in columns {
-        column.width = column
-            .width
-            .max(column.content_width + column.padding_left + column.padding_right);
+    if total <= field_space {
+        return;
+    }
+
+    // Wrapping is unavoidable. Restore cell padding when every column can
+    // still hold at least one content column; wrapped cells read better with
+    // a space before and after their text.
+    let padded_minimum: usize = original_padding
+        .iter()
+        .map(|(left, right)| left + right + 1)
+        .sum();
+    if field_space >= padded_minimum {
+        for (column, (left, right)) in columns.iter_mut().zip(&original_padding) {
+            column.padding_left = *left;
+            column.padding_right = *right;
+            column.width = column.content_width + left + right;
+        }
+    }
+
+    // Content still does not fit. Cap the widest columns at the largest
+    // width that fits, then hand any remaining cells back to the widest
+    // columns. Cell content is wrapped into these widths later.
+    let natural: Vec<usize> = columns.iter().map(|column| column.width).collect();
+    let max_width = natural.iter().copied().max().unwrap_or(1).max(1);
+    let fits = |cap: usize| -> usize {
+        columns
+            .iter()
+            .map(|column| column.width.min(cap))
+            .sum::<usize>()
+    };
+    let mut low = 1;
+    let mut high = max_width;
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(mid) <= field_space {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let fitted: usize = columns.iter().map(|column| column.width.min(low)).sum();
+    for column in columns.iter_mut() {
+        column.width = column.width.min(low);
+    }
+    let mut remaining = field_space.saturating_sub(fitted);
+    let open: Vec<usize> = (0..columns.len())
+        .filter(|index| columns[*index].width < natural[*index])
+        .collect();
+    while remaining > 0 && !open.is_empty() {
+        let mut progressed = false;
+        for index in &open {
+            if remaining == 0 {
+                break;
+            }
+            if columns[*index].width < natural[*index] {
+                columns[*index].width += 1;
+                remaining -= 1;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
     }
 }
 
@@ -1223,6 +1486,7 @@ fn format_table_border(columns: &[TableColumn], left: char, cross: char, right: 
     out
 }
 
+#[derive(Default)]
 struct TableCellRender {
     text: String,
     width: usize,
@@ -1247,6 +1511,95 @@ impl TableCellRender {
         self.width += text.width();
         self.spans.push((offset, text.to_string(), style));
     }
+}
+
+/// Wrap rendered inline cell content into lines of at most `width` display
+/// cells. Spaces are preferred break points; words wider than the cell are
+/// split between graphemes. Styling is preserved across the split.
+fn wrap_table_cell(rendered: &TableCellRender, width: usize) -> Vec<TableCellRender> {
+    let width = width.max(1);
+    let graphemes: Vec<(String, Style, usize)> = rendered
+        .spans
+        .iter()
+        .flat_map(|(_, text, style)| {
+            text.graphemes(true)
+                .map(|grapheme| (grapheme.to_string(), *style, grapheme_width(grapheme)))
+        })
+        .collect();
+
+    fn flush(line: &mut TableCellRender, lines: &mut Vec<TableCellRender>) {
+        if !line.text.is_empty() {
+            lines.push(std::mem::take(line));
+        }
+    }
+
+    let mut lines = Vec::new();
+    let mut line = TableCellRender::default();
+    let mut line_width = 0;
+    let mut pending: Vec<(String, Style, usize)> = Vec::new();
+
+    let mut index = 0;
+    while index < graphemes.len() {
+        let (text, style, grapheme_width) = &graphemes[index];
+        if text.chars().all(char::is_whitespace) {
+            pending.push((text.clone(), *style, *grapheme_width));
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        let mut word_width = 0;
+        while index < graphemes.len() && !graphemes[index].0.chars().all(char::is_whitespace) {
+            word_width += graphemes[index].2;
+            index += 1;
+        }
+        let word = &graphemes[start..index];
+        let pending_width: usize = pending.iter().map(|(_, _, width)| *width).sum();
+
+        if line_width > 0 && line_width + pending_width + word_width > width {
+            flush(&mut line, &mut lines);
+            line_width = 0;
+        }
+        if line_width == 0 {
+            pending.clear();
+        }
+
+        if word_width <= width {
+            // Keep the separating spaces when they and the word fit.
+            for (text, style, grapheme_width) in pending.drain(..) {
+                if line_width + grapheme_width + word_width > width {
+                    break;
+                }
+                line.push(&text, style);
+                line_width += grapheme_width;
+            }
+            if line_width > 0 && line_width + word_width > width {
+                flush(&mut line, &mut lines);
+                line_width = 0;
+            }
+            for (text, style, grapheme_width) in word {
+                line.push(text, *style);
+                line_width += grapheme_width;
+            }
+        } else {
+            // Long unbroken words have no space to break at.
+            pending.clear();
+            for (text, style, grapheme_width) in word {
+                if line_width > 0 && line_width + grapheme_width > width {
+                    flush(&mut line, &mut lines);
+                    line_width = 0;
+                }
+                line.push(text, *style);
+                line_width += grapheme_width;
+            }
+        }
+    }
+
+    flush(&mut line, &mut lines);
+    if lines.is_empty() {
+        lines.push(TableCellRender::default());
+    }
+    lines
 }
 
 /// Render inline Markdown inside a table cell. Table cells are painted as a
@@ -1489,7 +1842,6 @@ fn table_link_at(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_table_row(
-    line_render: &mut LineRender,
     indent: usize,
     cells: &[(String, usize)],
     columns: &[TableColumn],
@@ -1499,14 +1851,9 @@ fn paint_table_row(
     inline_code_background: Option<Style>,
     link_style: Style,
     link_custom: &[MarkdownLinkIcon],
-) {
-    let mut col = indent;
-    line_render.paints.push(Paint {
-        col,
-        text: "│".to_string(),
-        style: border_style,
-    });
-    col += 1;
+) -> Vec<Vec<Paint>> {
+    let mut wrapped = Vec::with_capacity(columns.len());
+    let mut height = 1;
     for (index, column) in columns.iter().enumerate() {
         let content = cells
             .get(index)
@@ -1523,49 +1870,76 @@ fn paint_table_row(
         let inner = column
             .width
             .saturating_sub(column.padding_left + column.padding_right);
-        let display = truncate_width(&rendered.text, inner);
-        let content_width = display.width();
-        let pad = inner.saturating_sub(content_width);
-        let (align_left, align_right) = match column.alignment {
-            TableAlignment::Right => (pad, 0),
-            TableAlignment::Center => (pad / 2, pad - pad / 2),
-            TableAlignment::Default | TableAlignment::Left => (0, pad),
-        };
-        let mut field = String::with_capacity(column.width);
-        field.push_str(&" ".repeat(column.padding_left + align_left));
-        field.push_str(&display);
-        field.push_str(&" ".repeat(align_right + column.padding_right));
-        // Cell paints overwrite raw text; explicitly reset underline so a
-        // concealed link destination cannot leave a horizontal line behind.
-        let mut field_style = text_style;
-        field_style.underline_style = Some(UnderlineStyle::Reset);
-        line_render.paints.push(Paint {
-            col,
-            text: field,
-            style: field_style,
-        });
-        for (offset, text, style) in rendered.spans {
-            if offset >= inner {
-                break;
-            }
-            let text = truncate_width(&text, inner - offset);
-            if text.is_empty() {
-                continue;
-            }
-            line_render.paints.push(Paint {
-                col: col + column.padding_left + align_left + offset,
-                text,
-                style,
-            });
-        }
-        col += column.width;
-        line_render.paints.push(Paint {
+        let lines = wrap_table_cell(&rendered, inner);
+        height = height.max(lines.len());
+        wrapped.push(lines);
+    }
+
+    let mut rows = Vec::with_capacity(height);
+    for row in 0..height {
+        let mut paints = Vec::with_capacity(columns.len() * 2 + 1);
+        let mut col = indent;
+        paints.push(Paint {
             col,
             text: "│".to_string(),
             style: border_style,
         });
         col += 1;
+        for (index, column) in columns.iter().enumerate() {
+            let empty = TableCellRender::default();
+            let segment = wrapped
+                .get(index)
+                .and_then(|lines| lines.get(row))
+                .unwrap_or(&empty);
+            let inner = column
+                .width
+                .saturating_sub(column.padding_left + column.padding_right);
+            let display = truncate_width(&segment.text, inner);
+            let content_width = display.width().min(inner);
+            let pad = inner.saturating_sub(content_width);
+            let (align_left, align_right) = match column.alignment {
+                TableAlignment::Right => (pad, 0),
+                TableAlignment::Center => (pad / 2, pad - pad / 2),
+                TableAlignment::Default | TableAlignment::Left => (0, pad),
+            };
+            let mut field = String::with_capacity(column.width);
+            field.push_str(&" ".repeat(column.padding_left + align_left));
+            field.push_str(&display);
+            field.push_str(&" ".repeat(align_right + column.padding_right));
+            // Cell paints overwrite raw text; explicitly reset underline so a
+            // concealed link destination cannot leave a horizontal line behind.
+            let mut field_style = text_style;
+            field_style.underline_style = Some(UnderlineStyle::Reset);
+            paints.push(Paint {
+                col,
+                text: field,
+                style: field_style,
+            });
+            for (offset, text, style) in &segment.spans {
+                if *offset >= inner {
+                    break;
+                }
+                let text = truncate_width(text, inner - offset);
+                if text.is_empty() {
+                    continue;
+                }
+                paints.push(Paint {
+                    col: col + column.padding_left + align_left + offset,
+                    text,
+                    style: *style,
+                });
+            }
+            col += column.width;
+            paints.push(Paint {
+                col,
+                text: "│".to_string(),
+                style: border_style,
+            });
+            col += 1;
+        }
+        rows.push(paints);
     }
+    rows
 }
 
 /// Parse an Obsidian callout marker at `start` (e.g. `[!NOTE]` with an
@@ -2080,6 +2454,23 @@ fn paint_inline_code(
     }
 }
 
+/// Length in chars of an ordered-list marker (`1. `, `2) `), including the
+/// trailing space. Returns `None` for non-list text.
+fn ordered_list_marker(chars: &[char], indent: usize) -> Option<usize> {
+    let mut index = indent;
+    while index < chars.len() && chars[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == indent || index >= chars.len() || !matches!(chars[index], '.' | ')') {
+        return None;
+    }
+    index += 1;
+    if chars.get(index) != Some(&' ') {
+        return None;
+    }
+    Some(index + 1 - indent)
+}
+
 fn task_list(chars: &[char], indent: usize) -> Option<(bool, usize)> {
     if indent + 4 >= chars.len()
         || !matches!(chars[indent], '-' | '*' | '+')
@@ -2253,6 +2644,30 @@ mod tests {
     }
 
     #[test]
+    fn detects_ordered_list_markers() {
+        let line: Vec<char> = "1. item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), Some(3));
+        let line: Vec<char> = "10) item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), Some(4));
+        let line: Vec<char> = "  3. nested".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 2), Some(3));
+        let line: Vec<char> = "1.item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), None);
+        let line: Vec<char> = "plain".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), None);
+    }
+
+    #[test]
+    fn ordered_lists_track_nesting() {
+        use helix_core::Rope;
+        let text = Rope::from("1. one\n   1. nested\n2. two\n");
+        let meta = build_line_meta(text.slice(..));
+        assert_eq!(meta[0].list_level, Some(1));
+        assert_eq!(meta[1].list_level, Some(2));
+        assert_eq!(meta[2].list_level, Some(1));
+    }
+
+    #[test]
     fn tracks_list_nesting() {
         let mut stack = Vec::new();
         assert_eq!(update_list_indent(&mut stack, 0), 1);
@@ -2363,6 +2778,32 @@ mod tests {
     }
 
     #[test]
+    fn table_rows_show_raw_markdown_while_editing() {
+        let mut render = MarkdownRender {
+            cursor_line: 2,
+            raw_tables: true,
+            ..Default::default()
+        };
+        render.lines.insert(
+            2,
+            LineRender {
+                table: Some(TableKind::Body),
+                ..Default::default()
+            },
+        );
+        render.lines.insert(
+            3,
+            LineRender {
+                table: Some(TableKind::Body),
+                ..Default::default()
+            },
+        );
+        assert!(render.concealed(2));
+        // Only the edited row is raw; other table rows keep rendering.
+        assert!(!render.concealed(3));
+    }
+
+    #[test]
     fn fence_lines_hide_unless_cursor_or_selected() {
         let mut selected = HashSet::new();
         assert!(hide_fence_line(3, 2, &selected, true));
@@ -2430,6 +2871,121 @@ mod tests {
         assert_eq!(layout.columns[2].width, 15);
         assert_eq!(layout.columns[1].padding_right, 0);
         assert_eq!(layout.columns[2].padding_right, 0);
+    }
+
+    #[test]
+    fn wraps_cell_content_at_word_boundaries() {
+        let rendered = TableCellRender {
+            text: "alpha beta gamma delta".to_string(),
+            width: 22,
+            spans: vec![(0, "alpha beta gamma delta".to_string(), Style::default())],
+        };
+        let lines = wrap_table_cell(&rendered, 10);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha beta", "gamma", "delta"]
+        );
+        assert!(lines.iter().all(|line| line.width <= 10));
+
+        // Unbroken words are split between graphemes rather than overflow.
+        let long = TableCellRender {
+            text: "abcdefghij".to_string(),
+            width: 10,
+            spans: vec![(0, "abcdefghij".to_string(), Style::default())],
+        };
+        let lines = wrap_table_cell(&long, 4);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["abcd", "efgh", "ij"]
+        );
+
+        // Wide graphemes are measured in display columns, not chars.
+        let wide = TableCellRender {
+            text: "日本語テキスト".to_string(),
+            width: 14,
+            spans: vec![(0, "日本語テキスト".to_string(), Style::default())],
+        };
+        let lines = wrap_table_cell(&wide, 6);
+        assert!(lines.iter().all(|line| line.width <= 6));
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["日本語", "テキス", "ト"]
+        );
+    }
+
+    #[test]
+    fn wide_tables_wrap_cells_instead_of_overflowing() {
+        use helix_core::Rope;
+        let text = Rope::from(
+            "| Name | Description |\n| --- | --- |\n| alpha | This description is much too long to fit in a narrow column |\n",
+        );
+        let layout = parse_table_layout(text.slice(..), 0, 40).unwrap();
+        let table_width = layout.indent
+            + layout.columns.len()
+            + 1
+            + layout
+                .columns
+                .iter()
+                .map(|column| column.width)
+                .sum::<usize>();
+        assert!(
+            table_width <= 40,
+            "table width {table_width} exceeds the 40-column viewport"
+        );
+        assert!(
+            layout.columns[1].width < layout.columns[1].content_width,
+            "the wide column should be capped so its content can wrap"
+        );
+        assert_eq!(layout.columns[0].padding_left, 1);
+        assert_eq!(layout.columns[0].padding_right, 1);
+        assert_eq!(
+            layout
+                .columns
+                .iter()
+                .map(|column| column.width)
+                .sum::<usize>(),
+            40 - layout.indent - layout.columns.len() - 1
+        );
+
+        let theme = Theme::default();
+        let no_icons: &[MarkdownLinkIcon] = &[];
+        let cells =
+            table_cells("| alpha | This description is much too long to fit in a narrow column |");
+        let rows = paint_table_row(
+            layout.indent,
+            &cells,
+            &layout.columns,
+            Style::default(),
+            Style::default(),
+            &theme,
+            None,
+            Style::default(),
+            no_icons,
+        );
+        assert!(
+            rows.len() > 1,
+            "the long cell should span multiple visual lines"
+        );
+        let right_edge = layout.indent
+            + layout
+                .columns
+                .iter()
+                .map(|column| column.width + 1)
+                .sum::<usize>();
+        for row in &rows {
+            let border = row.last().unwrap();
+            assert_eq!(border.col, right_edge);
+            assert_eq!(border.text, "│");
+        }
     }
 
     #[test]

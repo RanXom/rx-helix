@@ -284,6 +284,10 @@ pub struct TextAnnotations<'a> {
     /// by the formatter without advancing the visual row, so the next visible
     /// line takes their place. The cursor line should not be listed here.
     hidden_lines: HashSet<usize>,
+    /// Lines whose text is laid out by a renderer (for example Markdown
+    /// tables). The formatter must not soft-wrap them at the viewport edge:
+    /// the renderer replaces their content and inserts its own virtual lines.
+    no_wrap_lines: HashSet<usize>,
 }
 
 impl Debug for TextAnnotations<'_> {
@@ -369,6 +373,16 @@ impl<'a> TextAnnotations<'a> {
         self
     }
 
+    /// Add a line annotation at the front. Annotations are laid out in order,
+    /// so a front annotation's virtual lines appear directly below the text
+    /// line. Decorations that paint those lines must be added in the same
+    /// order as the annotations.
+    pub fn prepend_line_annotation(&mut self, layer: Box<dyn LineAnnotation + 'a>) -> &mut Self {
+        self.line_annotations
+            .insert(0, (Cell::new(usize::MAX), layer.into()));
+        self
+    }
+
     /// Removes all line annotations, useful for vertical motions
     /// so that virtual text lines are automatically skipped.
     pub fn clear_line_annotations(&mut self) {
@@ -385,6 +399,18 @@ impl<'a> TextAnnotations<'a> {
 
     pub(crate) fn is_line_hidden(&self, line: usize) -> bool {
         self.hidden_lines.contains(&line)
+    }
+
+    /// Disable soft wrapping for document lines whose rendered layout is
+    /// managed by a decoration. The formatter still yields every grapheme,
+    /// but never inserts automatic wraps on these lines.
+    pub fn add_no_wrap_lines(&mut self, lines: impl IntoIterator<Item = usize>) -> &mut Self {
+        self.no_wrap_lines.extend(lines);
+        self
+    }
+
+    pub(crate) fn is_line_no_wrap(&self, line: usize) -> bool {
+        self.no_wrap_lines.contains(&line)
     }
 
     pub(crate) fn next_inline_annotation_at(
