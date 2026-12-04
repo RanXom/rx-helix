@@ -373,10 +373,12 @@ Links and wiki links show icons while destinations are concealed, with
 per-host icons for known sites, and links inside headings, lists, quotes,
 tables, and callout titles are decorated. Inline code, emphasis, strong,
 strikethrough, links, wiki links, and footnotes inside table cells are rendered
-before the cell is padded. Inline code backgrounds cover the whole code span.
-Obsidian callouts render their icon and title, recolor the markers of
-following quote lines, and pipe tables get `│` borders with a header
-background.
+before the cell is padded. Tables wider than the viewport shrink their padding
+first, then wrap cell text inside its own column so their borders stay aligned
+instead of the whole row wrapping at the screen edge. Inline code backgrounds
+cover the whole code span. Obsidian callouts render their icon and title,
+recolor the markers of following quote lines, and pipe tables get `│` borders
+with a header background.
 
 With `images`, `![](assets/foo.png)` and `![[foo.png]]` are drawn at their line
 when the terminal supports Kitty graphics or sixel. `image-protocol = "auto"`

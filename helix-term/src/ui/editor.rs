@@ -102,6 +102,21 @@ impl EditorView {
 
         let view_offset = doc.view_offset(view.id);
 
+        let primary = doc.selection(view.id).primary();
+        // A snippet tabstop placeholder is replaced as a whole, so its last
+        // grapheme stays selected and the caret sits at the insertion point
+        // after it. Plain insert cursors stay on the grapheme under them.
+        let primary_is_placeholder = editor.mode() == Mode::Insert
+            && doc
+                .active_snippet
+                .as_ref()
+                .is_some_and(|snippet| snippet.is_active_tabstop(primary));
+        let primary_cursor = if primary_is_placeholder {
+            primary.head
+        } else {
+            primary.cursor(doc.text().slice(..))
+        };
+
         let markdown_render = if config.markdown.render {
             Some(markdown_render::MarkdownRender::prepare(
                 doc,
@@ -116,8 +131,21 @@ impl EditorView {
         };
         let mut text_annotations = view.text_annotations(doc, Some(theme));
         if let Some(render) = &markdown_render {
-            text_annotations.add_hidden_lines(render.hidden_lines());
+            render.apply_annotations(&mut text_annotations);
         }
+        let table_cursor = if is_focused {
+            markdown_render.as_ref().and_then(|render| {
+                render.cursor_marker(
+                    doc,
+                    primary_cursor,
+                    &editor.cursor_cache,
+                    inner.width as usize,
+                    view_offset.horizontal_offset,
+                )
+            })
+        } else {
+            None
+        };
         let mut decorations = DecorationManager::default();
 
         if let Some(markdown_render) = markdown_render {
@@ -240,25 +268,14 @@ impl EditorView {
 
         Self::render_rulers(editor, doc, view, inner, surface, theme);
 
-        let primary = doc.selection(view.id).primary();
-        // A snippet tabstop placeholder is replaced as a whole, so its last
-        // grapheme stays selected and the caret sits at the insertion point
-        // after it. Plain insert cursors stay on the grapheme under them.
-        let primary_is_placeholder = editor.mode() == Mode::Insert
-            && doc
-                .active_snippet
-                .as_ref()
-                .is_some_and(|snippet| snippet.is_active_tabstop(primary));
-        let primary_cursor = if primary_is_placeholder {
-            primary.head
-        } else {
-            primary.cursor(doc.text().slice(..))
-        };
         if is_focused {
             decorations.add_decoration(text_decorations::Cursor {
                 cache: &editor.cursor_cache,
                 primary_cursor,
             });
+            if let Some(cursor) = table_cursor {
+                decorations.add_decoration(cursor);
+            }
         }
         let width = view.inner_width(doc);
         let config = doc.config.load();
@@ -1645,7 +1662,7 @@ impl EditorView {
                 &editor.theme,
                 editor.mode() == Mode::Insert,
             );
-            annotations.add_hidden_lines(render.hidden_lines());
+            render.apply_annotations(&mut annotations);
         }
         annotations
     }
@@ -1659,7 +1676,13 @@ impl EditorView {
     ) -> Option<usize> {
         let annotations = Self::mouse_text_annotations(editor, view, doc);
         let text_format = doc.text_format(view.inner_width(doc), Some(&editor.theme));
-        view.text_pos_at_screen_coords(doc, row, column, text_format, &annotations, true)
+        view.text_pos_at_screen_coords(doc, row, column, text_format.clone(), &annotations, true)
+            .or_else(|| {
+                // Virtual lines (wrapped table rows, diagnostics) don't map to a
+                // buffer character. Fall back to the end of the preceding line
+                // so clicking wrapped table content selects that row.
+                view.text_pos_at_screen_coords(doc, row, column, text_format, &annotations, false)
+            })
     }
 
     fn mouse_pos_at_visual_coords(
@@ -1671,7 +1694,10 @@ impl EditorView {
     ) -> Option<usize> {
         let annotations = Self::mouse_text_annotations(editor, view, doc);
         let text_format = doc.text_format(view.inner_width(doc), Some(&editor.theme));
-        view.text_pos_at_visual_coords(doc, row, column, text_format, &annotations, true)
+        view.text_pos_at_visual_coords(doc, row, column, text_format.clone(), &annotations, true)
+            .or_else(|| {
+                view.text_pos_at_visual_coords(doc, row, column, text_format, &annotations, false)
+            })
     }
 
     fn handle_mouse_event(

@@ -467,20 +467,31 @@ impl<'t> Iterator for DocumentFormatter<'t> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.skip_hidden_lines();
-        let grapheme = if self.text_fmt.soft_wrap {
-            if self.word_i >= self.word_buf.len() {
-                self.advance_to_next_word();
-                self.word_i = 0;
-            }
-            let grapheme = replace(
-                self.word_buf.get_mut(self.word_i)?,
-                GraphemeWithSource::placeholder(),
-            );
-            self.word_i += 1;
-            grapheme
-        } else {
-            self.advance_grapheme(self.visual_pos.col, self.char_pos)?
-        };
+        // Renderer-managed lines (for example Markdown tables) handle their own
+        // wrapping. Yield their graphemes as-is instead of wrapping at the
+        // viewport edge.
+        let grapheme =
+            if self.text_fmt.soft_wrap && !self.annotations.is_line_no_wrap(self.line_pos) {
+                if self.word_i >= self.word_buf.len() {
+                    self.advance_to_next_word();
+                    self.word_i = 0;
+                }
+                let grapheme = replace(
+                    self.word_buf.get_mut(self.word_i)?,
+                    GraphemeWithSource::placeholder(),
+                );
+                self.word_i += 1;
+                grapheme
+            } else {
+                let grapheme = self.advance_grapheme(self.visual_pos.col, self.char_pos)?;
+                if grapheme.is_newline() {
+                    // The soft-wrap word buffer does not span line boundaries.
+                    self.indent_level = None;
+                    self.word_buf.clear();
+                    self.word_i = 0;
+                }
+                grapheme
+            };
 
         let grapheme = FormattedGrapheme {
             raw: grapheme.grapheme,

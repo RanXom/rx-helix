@@ -436,8 +436,11 @@ non-quote line ends the block.
 Pipe tables replace `|` with `│` (delimiter `-`/`:` become `─`/`━`) and give
 the header row a background. Inline code, emphasis/strong/strikethrough,
 links, wiki links, and footnotes inside table cells are rendered before the
-cell is padded, so markers do not leak into the table. Inline code gets a
-background across the whole span, not just the backticks. Table rows render
+cell is padded, so markers do not leak into the table. When a table is wider
+than the viewport, padding shrinks first and then cell text wraps inside its
+own column, with borders aligned on every visual line instead of the whole row
+wrapping at the screen edge. Inline code gets a background across the whole
+span, not just the backticks. Table rows render
 fully even under the cursor so inline formatting does not disappear while
 navigating; in insert mode the edited row shows raw Markdown so the caret and
 snippet placeholders line up. Non-table cursor lines and selections still show
