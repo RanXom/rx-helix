@@ -365,6 +365,10 @@ replaces it, `Tab`/`S-Tab` walk placeholders, and repeated `$n` placeholders
 are mirrors that update together. The session ends when you Tab past the last
 placeholder or move the cursor outside the snippet. Auto-completion pauses
 while a snippet is active; manual completion still works.
+Ordered lists (`1. item`) keep their numbers but color the marker like the
+unordered bullet icons. Markdown enables soft wrap, so long prose lines and
+list items wrap to the view width.
+
 Links and wiki links show icons while destinations are concealed, with
 per-host icons for known sites, and links inside headings, lists, quotes,
 tables, and callout titles are decorated. Inline code, emphasis, strong,

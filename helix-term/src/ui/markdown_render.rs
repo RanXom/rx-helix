@@ -361,12 +361,12 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
         state.callout = None;
     }
 
+    let unordered = content_indent < chars.len()
+        && matches!(chars[content_indent], '-' | '*' | '+')
+        && chars.get(content_indent + 1) == Some(&' ');
     if task_list(&chars, content_indent).is_some() {
         update_list_indent(&mut state.list_indents, content_indent);
-    } else if content_indent < chars.len()
-        && matches!(chars[content_indent], '-' | '*' | '+')
-        && chars.get(content_indent + 1) == Some(&' ')
-    {
+    } else if unordered || ordered_list_marker(&chars, content_indent).is_some() {
         line_meta.list_level = Some(update_list_indent(&mut state.list_indents, content_indent));
     }
 
@@ -784,6 +784,31 @@ impl MarkdownRender {
                 handled_block = true;
                 if !visible {
                     continue;
+                }
+            }
+
+            // Ordered lists: `1. item` / `2) item`. Keep the number and color
+            // it like the unordered bullets.
+            if !handled_block {
+                if let Some(marker_len) = ordered_list_marker(&chars, indent) {
+                    if visible {
+                        let marker: String = chars[indent..indent + marker_len].iter().collect();
+                        render
+                            .lines
+                            .entry(line_idx)
+                            .or_default()
+                            .paints
+                            .push(Paint {
+                                col: display_col(&chars, indent, tab_width),
+                                text: marker,
+                                style: list_style,
+                            });
+                        inline_skip = indent + marker_len;
+                    }
+                    handled_block = true;
+                    if !visible {
+                        continue;
+                    }
                 }
             }
 
@@ -2098,6 +2123,23 @@ fn paint_inline_code(
     }
 }
 
+/// Length in chars of an ordered-list marker (`1. `, `2) `), including the
+/// trailing space. Returns `None` for non-list text.
+fn ordered_list_marker(chars: &[char], indent: usize) -> Option<usize> {
+    let mut index = indent;
+    while index < chars.len() && chars[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == indent || index >= chars.len() || !matches!(chars[index], '.' | ')') {
+        return None;
+    }
+    index += 1;
+    if chars.get(index) != Some(&' ') {
+        return None;
+    }
+    Some(index + 1 - indent)
+}
+
 fn task_list(chars: &[char], indent: usize) -> Option<(bool, usize)> {
     if indent + 4 >= chars.len()
         || !matches!(chars[indent], '-' | '*' | '+')
@@ -2268,6 +2310,30 @@ mod tests {
 
         let line: Vec<char> = "plain".chars().collect();
         assert_eq!(task_list(&line, 0), None);
+    }
+
+    #[test]
+    fn detects_ordered_list_markers() {
+        let line: Vec<char> = "1. item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), Some(3));
+        let line: Vec<char> = "10) item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), Some(4));
+        let line: Vec<char> = "  3. nested".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 2), Some(3));
+        let line: Vec<char> = "1.item".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), None);
+        let line: Vec<char> = "plain".chars().collect();
+        assert_eq!(ordered_list_marker(&line, 0), None);
+    }
+
+    #[test]
+    fn ordered_lists_track_nesting() {
+        use helix_core::Rope;
+        let text = Rope::from("1. one\n   1. nested\n2. two\n");
+        let meta = build_line_meta(text.slice(..));
+        assert_eq!(meta[0].list_level, Some(1));
+        assert_eq!(meta[1].list_level, Some(2));
+        assert_eq!(meta[2].list_level, Some(1));
     }
 
     #[test]
