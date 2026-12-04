@@ -439,8 +439,9 @@ links, wiki links, and footnotes inside table cells are rendered before the
 cell is padded, so markers do not leak into the table. Inline code gets a
 background across the whole span, not just the backticks. Table rows render
 fully even under the cursor so inline formatting does not disappear while
-navigating; non-table cursor lines and selections still show raw Markdown so
-their markers stay editable.
+navigating; in insert mode the edited row shows raw Markdown so the caret and
+snippet placeholders line up. Non-table cursor lines and selections still show
+raw Markdown so their markers stay editable.
 Code fences keep their tree-sitter highlighting.
 
 Local images are drawn inline when the terminal speaks Kitty graphics or

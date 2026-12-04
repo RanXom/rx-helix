@@ -50,6 +50,9 @@ pub struct MarkdownRender {
     selected_lines: HashSet<usize>,
     /// Code fence lines folded away because the cursor is not on them.
     hidden_lines: HashSet<usize>,
+    /// In insert mode the cursor line is raw Markdown, including table rows,
+    /// so the caret and snippet placeholders line up with what is being typed.
+    raw_tables: bool,
 }
 
 #[derive(Default)]
@@ -372,8 +375,18 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
 
 impl MarkdownRender {
     /// Prepare rendering data for the visible section of a markdown document.
-    pub fn prepare(doc: &Document, view: &View, anchor: usize, height: u16, theme: &Theme) -> Self {
-        let mut render = Self::default();
+    pub fn prepare(
+        doc: &Document,
+        view: &View,
+        anchor: usize,
+        height: u16,
+        theme: &Theme,
+        raw_tables: bool,
+    ) -> Self {
+        let mut render = Self {
+            raw_tables,
+            ..Self::default()
+        };
         if doc.language_name() != Some("markdown") {
             return render;
         }
@@ -826,14 +839,19 @@ impl MarkdownRender {
     }
 
     fn concealed(&self, doc_line: usize) -> bool {
-        if self
+        let is_table = self
             .lines
             .get(&doc_line)
-            .is_some_and(|line| line.table.is_some())
-        {
-            return false;
+            .is_some_and(|line| line.table.is_some());
+        let is_active_line =
+            doc_line == self.cursor_line || self.selected_lines.contains(&doc_line);
+        if is_table {
+            // Table rows stay rendered while navigating (so inline formatting
+            // remains visible), but show raw Markdown while editing so the
+            // cursor and snippet placeholders align with the typed text.
+            return self.raw_tables && is_active_line;
         }
-        doc_line == self.cursor_line || self.selected_lines.contains(&doc_line)
+        is_active_line
     }
 }
 
@@ -2360,6 +2378,32 @@ mod tests {
             },
         );
         assert!(!render.concealed(2));
+    }
+
+    #[test]
+    fn table_rows_show_raw_markdown_while_editing() {
+        let mut render = MarkdownRender {
+            cursor_line: 2,
+            raw_tables: true,
+            ..Default::default()
+        };
+        render.lines.insert(
+            2,
+            LineRender {
+                table: Some(TableKind::Body),
+                ..Default::default()
+            },
+        );
+        render.lines.insert(
+            3,
+            LineRender {
+                table: Some(TableKind::Body),
+                ..Default::default()
+            },
+        );
+        assert!(render.concealed(2));
+        // Only the edited row is raw; other table rows keep rendering.
+        assert!(!render.concealed(3));
     }
 
     #[test]

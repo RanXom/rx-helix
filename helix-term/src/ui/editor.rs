@@ -109,6 +109,7 @@ impl EditorView {
                 view_offset.anchor,
                 inner.height,
                 theme,
+                editor.mode() == Mode::Insert,
             ))
         } else {
             None
