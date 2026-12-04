@@ -1627,6 +1627,53 @@ impl EditorView {
         self.pseudo_pending.clear();
     }
 
+    /// View annotations including the markdown renderer's folded fence lines,
+    /// so mouse coordinates map to the same visual lines that are drawn.
+    fn mouse_text_annotations<'a>(
+        editor: &'a Editor,
+        view: &'a View,
+        doc: &'a Document,
+    ) -> TextAnnotations<'a> {
+        let mut annotations = view.text_annotations(doc, Some(&editor.theme));
+        if editor.config().markdown.render {
+            let inner = view.inner_area(doc);
+            let render = markdown_render::MarkdownRender::prepare(
+                doc,
+                view,
+                doc.view_offset(view.id).anchor,
+                inner.height,
+                &editor.theme,
+                editor.mode() == Mode::Insert,
+            );
+            annotations.add_hidden_lines(render.hidden_lines());
+        }
+        annotations
+    }
+
+    fn mouse_pos_at_screen_coords(
+        editor: &Editor,
+        view: &View,
+        doc: &Document,
+        row: u16,
+        column: u16,
+    ) -> Option<usize> {
+        let annotations = Self::mouse_text_annotations(editor, view, doc);
+        let text_format = doc.text_format(view.inner_width(doc), Some(&editor.theme));
+        view.text_pos_at_screen_coords(doc, row, column, text_format, &annotations, true)
+    }
+
+    fn mouse_pos_at_visual_coords(
+        editor: &Editor,
+        view: &View,
+        doc: &Document,
+        row: u16,
+        column: u16,
+    ) -> Option<usize> {
+        let annotations = Self::mouse_text_annotations(editor, view, doc);
+        let text_format = doc.text_format(view.inner_width(doc), Some(&editor.theme));
+        view.text_pos_at_visual_coords(doc, row, column, text_format, &annotations, true)
+    }
+
     fn handle_mouse_event(
         &mut self,
         event: &MouseEvent,
@@ -1645,15 +1692,11 @@ impl EditorView {
             ..
         } = *event;
 
-        let pos_and_view = |editor: &Editor, row, column, ignore_virtual_text| {
+        let pos_and_view = |editor: &Editor, row, column| {
             editor.tree.views().find_map(|(view, _focus)| {
-                view.pos_at_screen_coords(
-                    &editor.documents[&view.doc],
-                    row,
-                    column,
-                    ignore_virtual_text,
-                )
-                .map(|pos| (pos, view.id))
+                let doc = &editor.documents[&view.doc];
+                Self::mouse_pos_at_screen_coords(editor, view, doc, row, column)
+                    .map(|pos| (pos, view.id))
             })
         };
 
@@ -1668,7 +1711,7 @@ impl EditorView {
             MouseEventKind::Down(MouseButton::Left) => {
                 let editor = &mut cxt.editor;
 
-                if let Some((pos, view_id)) = pos_and_view(editor, row, column, true) {
+                if let Some((pos, view_id)) = pos_and_view(editor, row, column) {
                     self.focus_view(editor, view_id);
 
                     let doc = doc_mut!(editor, &view!(editor, view_id).doc);
@@ -1697,15 +1740,23 @@ impl EditorView {
                 if let Some((coords, view_id)) = gutter_coords_and_view(editor, row, column) {
                     self.focus_view(editor, view_id);
 
-                    let (view, doc) = current!(cxt.editor);
+                    let char_idx = {
+                        let (view, doc) = current_ref!(cxt.editor);
+                        Self::mouse_pos_at_visual_coords(
+                            cxt.editor,
+                            view,
+                            doc,
+                            coords.row as u16,
+                            coords.col as u16,
+                        )
+                    };
+                    let (_, doc) = current!(cxt.editor);
 
                     let Some(path) = doc.path().map(ToOwned::to_owned) else {
                         return EventResult::Ignored(None);
                     };
 
-                    if let Some(char_idx) =
-                        view.pos_at_visual_coords(doc, coords.row as u16, coords.col as u16, true)
-                    {
+                    if let Some(char_idx) = char_idx {
                         let line = doc.text().char_to_line(char_idx);
                         commands::dap_toggle_breakpoint_impl(cxt, path, line);
                         return EventResult::Consumed(None);
@@ -1716,13 +1767,15 @@ impl EditorView {
             }
 
             MouseEventKind::Drag(MouseButton::Left) => {
-                let (view, doc) = current!(cxt.editor);
-
-                let pos = match view.pos_at_screen_coords(doc, row, column, true) {
-                    Some(pos) => pos,
-                    None => return EventResult::Ignored(None),
+                let pos = {
+                    let (view, doc) = current_ref!(cxt.editor);
+                    Self::mouse_pos_at_screen_coords(cxt.editor, view, doc, row, column)
+                };
+                let Some(pos) = pos else {
+                    return EventResult::Ignored(None);
                 };
 
+                let (view, doc) = current!(cxt.editor);
                 let mut selection = doc.selection(view.id).clone();
                 let primary = selection.primary_mut();
                 *primary = primary.put_cursor(doc.text().slice(..), pos, true);
@@ -1741,7 +1794,7 @@ impl EditorView {
                     _ => unreachable!(),
                 };
 
-                match pos_and_view(cxt.editor, row, column, false) {
+                match pos_and_view(cxt.editor, row, column) {
                     Some((_, view_id)) => cxt.editor.tree.focus = view_id,
                     None => return EventResult::Ignored(None),
                 }
@@ -1790,12 +1843,22 @@ impl EditorView {
                 if let Some((pos, view_id)) = gutter_coords_and_view(cxt.editor, row, column) {
                     self.focus_view(cxt.editor, view_id);
 
-                    if let Some((pos, _)) = pos_and_view(cxt.editor, row, column, true) {
+                    if let Some((pos, _)) = pos_and_view(cxt.editor, row, column) {
                         doc_mut!(cxt.editor).set_selection(view_id, Selection::point(pos));
                     } else {
-                        let (view, doc) = current!(cxt.editor);
+                        let visual_pos = {
+                            let (view, doc) = current_ref!(cxt.editor);
+                            Self::mouse_pos_at_visual_coords(
+                                cxt.editor,
+                                view,
+                                doc,
+                                pos.row as u16,
+                                0,
+                            )
+                        };
+                        let (_, doc) = current!(cxt.editor);
 
-                        if let Some(pos) = view.pos_at_visual_coords(doc, pos.row as u16, 0, true) {
+                        if let Some(pos) = visual_pos {
                             doc.set_selection(view_id, Selection::point(pos));
                             match modifiers {
                                 KeyModifiers::ALT => {
@@ -1828,7 +1891,7 @@ impl EditorView {
                     return EventResult::Consumed(None);
                 }
 
-                if let Some((pos, view_id)) = pos_and_view(editor, row, column, true) {
+                if let Some((pos, view_id)) = pos_and_view(editor, row, column) {
                     let doc = doc_mut!(editor, &view!(editor, view_id).doc);
                     doc.set_selection(view_id, Selection::point(pos));
                     self.focus_view(cxt.editor, view_id);
