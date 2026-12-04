@@ -365,14 +365,20 @@ replaces it, `Tab`/`S-Tab` walk placeholders, and repeated `$n` placeholders
 are mirrors that update together. The session ends when you Tab past the last
 placeholder or move the cursor outside the snippet. Auto-completion pauses
 while a snippet is active; manual completion still works.
+Ordered lists (`1. item`) keep their numbers but color the marker like the
+unordered bullet icons. Markdown enables soft wrap, so long prose lines and
+list items wrap to the view width.
+
 Links and wiki links show icons while destinations are concealed, with
 per-host icons for known sites, and links inside headings, lists, quotes,
 tables, and callout titles are decorated. Inline code, emphasis, strong,
 strikethrough, links, wiki links, and footnotes inside table cells are rendered
-before the cell is padded. Inline code backgrounds cover the whole code span.
-Obsidian callouts render their icon and title, recolor the markers of
-following quote lines, and pipe tables get `│` borders with a header
-background.
+before the cell is padded. Tables wider than the viewport shrink their padding
+first, then wrap cell text inside its own column so their borders stay aligned
+instead of the whole row wrapping at the screen edge. Inline code backgrounds
+cover the whole code span. Obsidian callouts render their icon and title,
+recolor the markers of following quote lines, and pipe tables get `│` borders
+with a header background.
 
 With `images`, `![](assets/foo.png)` and `![[foo.png]]` are drawn at their line
 when the terminal supports Kitty graphics or sixel. `image-protocol = "auto"`
