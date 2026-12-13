@@ -150,6 +150,15 @@ fn show_completion(
     }
 }
 
+/// Number of consecutive word characters immediately before `cursor`, capped
+/// at the configured trigger length by callers.
+fn word_prefix_len(text: helix_core::RopeSlice, cursor: usize) -> usize {
+    text.chars_at(cursor)
+        .reversed()
+        .take_while(|ch| char_is_word(*ch))
+        .count()
+}
+
 pub fn trigger_auto_completion(editor: &Editor, trigger_char_only: bool) {
     let config = editor.config.load();
     if !config.auto_completion {
@@ -197,13 +206,15 @@ pub fn trigger_auto_completion(editor: &Editor, trigger_char_only: bool) {
     // One character by default so single-letter snippet prefixes (`b`, `i`,
     // `n`, `a`, `p`, ...) are reachable. Users with slow language servers can
     // raise `editor.completion-trigger-len`.
+    //
+    // Requiring at least that many word characters also avoids an empty-prefix
+    // menu when entering insert mode at the start of a line. `.all()` was true
+    // for an empty iterator, and the open menu then consumed insert events, so
+    // snippet providers were never queried with the typed prefix.
+    let trigger_len = config.completion_trigger_len as usize;
     let is_auto_trigger = !trigger_char_only
-        && doc
-            .text()
-            .chars_at(cursor)
-            .reversed()
-            .take(config.completion_trigger_len as usize)
-            .all(char_is_word);
+        && trigger_len > 0
+        && word_prefix_len(doc.text().slice(..), cursor) >= trigger_len;
 
     if is_auto_trigger {
         handler.event(CompletionEvent::AutoTrigger {
@@ -312,4 +323,26 @@ pub(super) fn register_hooks(_handlers: &Handlers) {
         }
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helix_core::Rope;
+
+    #[test]
+    fn auto_trigger_requires_a_word_prefix() {
+        let rope = Rope::from("abc def\n");
+        let text = rope.slice(..);
+
+        // Cursor at the start of the document or after whitespace has no
+        // prefix and must not open an empty completion menu.
+        assert_eq!(word_prefix_len(text, 0), 0);
+        assert_eq!(word_prefix_len(text, 4), 0);
+        assert_eq!(word_prefix_len(text, 8), 0);
+
+        // Word characters are counted up to the cursor.
+        assert_eq!(word_prefix_len(text, 3), 3);
+        assert_eq!(word_prefix_len(text, 7), 3);
+    }
 }
