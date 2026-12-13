@@ -413,6 +413,39 @@ are mirrors that update together. The session ends when you Tab past the last
 placeholder or move the cursor outside the snippet. Auto-completion pauses
 while a snippet is active; manual completion still works.
 
+Add your own templates under `[editor.custom-templates]`, keyed by language
+name. They appear in the same `snippet` completion menu and use the same
+placeholder engine:
+
+```toml
+[[editor.custom-templates.cpp]]
+prefix = "cc"
+description = "Competitive programming template"
+body = '''
+#include <bits/stdc++.h>
+
+using namespace std;
+using ${1:key} = ${2:value};
+
+#define fastio ios::sync_with_stdio(0); cin.tie(0); cout.tie(0)
+
+int main() {
+  fastio;
+
+  $0
+
+  return 0;
+}
+'''
+```
+
+`prefix` may be a string or a list of alternatives; the shortest one is shown
+in the menu. Type `c` to list entries and keep typing to filter (for example
+`cc`). `${1:key}` and `${2:value}` are editable placeholders: the first one is
+selected, typing replaces it, `Tab` moves to the next, and `$0` marks the final
+cursor position. Custom entries take precedence over a vendored snippet with
+the same prefix. Only buffers whose language is `cpp` see this template.
+
 Links, wiki links, and callouts are decorated without shifting text:
 `[[target|alias]]` shows `󱗖 alias`, `[label](url)` keeps the label and puts an
 icon where the destination was, `<url>` shows its icon plus the address,

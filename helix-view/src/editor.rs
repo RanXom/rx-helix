@@ -366,6 +366,10 @@ pub struct Config {
     /// Whether to instruct the LSP to replace the entire word when applying a completion
     /// or to only insert new text
     pub completion_replace: bool,
+    /// Custom snippet templates keyed by language name. Each template is
+    /// offered in the completion menu next to friendly-snippets entries.
+    #[serde(default)]
+    pub custom_templates: BTreeMap<String, Vec<CustomTemplate>>,
     /// `true` if helix should automatically add a line comment token if you're currently in a comment
     /// and press `enter`.
     pub continue_comments: bool,
@@ -550,6 +554,39 @@ impl Default for SmartTabConfig {
         SmartTabConfig {
             enable: true,
             supersede_menu: false,
+        }
+    }
+}
+
+/// A user-defined snippet template, configured under
+/// `[editor.custom-templates.<language>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct CustomTemplate {
+    /// Completion prefix or list of prefixes. The shortest one is shown in the
+    /// completion menu, matching friendly-snippets.
+    pub prefix: TemplatePrefix,
+    /// Snippet body. Use `${1:first}`, `${2:second}`, ... for editable
+    /// placeholders and `$0` for the final cursor position.
+    pub body: String,
+    /// Description shown in the completion menu.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// One completion prefix or several alternatives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TemplatePrefix {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl TemplatePrefix {
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            Self::One(prefix) => std::slice::from_ref(prefix),
+            Self::Many(prefixes) => prefixes,
         }
     }
 }
@@ -1484,6 +1521,7 @@ impl Default for Config {
             },
             text_width: 80,
             completion_replace: false,
+            custom_templates: BTreeMap::new(),
             continue_comments: true,
             workspace_lsp_roots: Vec::new(),
             default_line_ending: LineEndingConfig::default(),

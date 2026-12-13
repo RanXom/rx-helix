@@ -187,6 +187,57 @@ fn snippets_for(language: &str) -> Arc<Vec<SnippetDef>> {
     definitions
 }
 
+fn prepare_prefixes(prefixes: Vec<String>) -> Vec<String> {
+    let mut prefixes: Vec<String> = prefixes
+        .into_iter()
+        .map(|prefix| prefix.trim().to_string())
+        .filter(|prefix| !prefix.is_empty())
+        .collect();
+    // The shortest prefix is the primary label and the dedupe key, so a
+    // snippet with `["bold and italic", "bi"]` is listed as `bi`.
+    prefixes.sort_by(|a, b| {
+        a.len()
+            .cmp(&b.len())
+            .then_with(|| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
+    });
+    prefixes
+}
+
+/// Snippet definitions configured under `[editor.custom-templates.<language>]`.
+/// Custom entries are returned first so they can override a vendored snippet
+/// with the same prefix.
+fn custom_definitions(editor: &Editor, language: &str) -> Vec<SnippetDef> {
+    let config = editor.config();
+    let Some(templates) = config.custom_templates.get(language) else {
+        return Vec::new();
+    };
+    custom_definitions_from(templates)
+}
+
+fn custom_definitions_from(templates: &[helix_view::editor::CustomTemplate]) -> Vec<SnippetDef> {
+    let mut definitions = Vec::new();
+    let mut seen = HashSet::new();
+    for template in templates {
+        let prefixes = prepare_prefixes(template.prefix.as_slice().to_vec());
+        if prefixes.is_empty() || template.body.is_empty() {
+            continue;
+        }
+        if !seen.insert(prefixes[0].to_ascii_lowercase()) {
+            continue;
+        }
+        definitions.push(SnippetDef {
+            prefixes,
+            body: template.body.clone(),
+            description: if template.description.is_empty() {
+                "Custom template".to_string()
+            } else {
+                template.description.clone()
+            },
+        });
+    }
+    definitions
+}
+
 fn load_file(path: &Path, definitions: &mut Vec<SnippetDef>, seen: &mut HashSet<String>) {
     let Ok(bytes) = fs::read(path) else {
         return;
@@ -199,24 +250,13 @@ fn load_file(path: &Path, definitions: &mut Vec<SnippetDef>, seen: &mut HashSet<
         let Some(prefix) = snippet.prefix else {
             continue;
         };
-        let mut prefixes: Vec<String> = match prefix {
+        let prefixes = prepare_prefixes(match prefix {
             RawPrefix::One(prefix) => vec![prefix],
             RawPrefix::Many(prefixes) => prefixes,
-        }
-        .into_iter()
-        .map(|prefix| prefix.trim().to_string())
-        .filter(|prefix| !prefix.is_empty())
-        .collect();
+        });
         if prefixes.is_empty() {
             continue;
         }
-        // The shortest prefix is the primary label and the dedupe key, so a
-        // snippet with `["bold and italic", "bi"]` is listed as `bi`.
-        prefixes.sort_by(|a, b| {
-            a.len()
-                .cmp(&b.len())
-                .then_with(|| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
-        });
         let Some(body) = snippet.body else {
             continue;
         };
@@ -407,7 +447,8 @@ pub(super) fn completion(
     }
 
     let definitions = snippets_for(language);
-    if definitions.is_empty() {
+    let custom = custom_definitions(editor, language);
+    if definitions.is_empty() && custom.is_empty() {
         return None;
     }
 
@@ -429,7 +470,7 @@ pub(super) fn completion(
         let mut items = Vec::new();
         let mut seen_labels = HashSet::new();
 
-        for definition in definitions.iter() {
+        for definition in custom.iter().chain(definitions.iter()) {
             let Some(label) = definition
                 .prefixes
                 .iter()
@@ -484,6 +525,7 @@ mod tests {
     use helix_core::indent::IndentStyle;
     use helix_core::snippets::{ActiveSnippet, RenderedSnippet};
     use helix_core::{Rope, Selection};
+    use helix_view::editor::{CustomTemplate, TemplatePrefix};
 
     fn find_def<'a>(definitions: &'a [SnippetDef], prefix: &str) -> &'a SnippetDef {
         definitions
@@ -517,6 +559,92 @@ mod tests {
             .expect("snippet transaction sets the first tabstop")
             .clone();
         (rendered_rope, selection, rendered)
+    }
+
+    #[test]
+    fn custom_templates_load_through_root_config() {
+        let raw = r#"
+[[editor.custom-templates.cpp]]
+prefix = "cc"
+body = "x $0"
+"#;
+        let config =
+            crate::config::Config::load(Ok(&raw.to_string()), Err(Default::default())).unwrap();
+        assert_eq!(config.editor.custom_templates["cpp"].len(), 1);
+    }
+
+    #[test]
+    fn custom_templates_parse_from_config() {
+        #[derive(serde::Deserialize)]
+        struct TestConfig {
+            editor: helix_view::editor::Config,
+        }
+        let config: TestConfig = toml::from_str(
+            r#"
+[[editor.custom-templates.cpp]]
+prefix = ["cc", "c"]
+description = "Competitive programming template"
+body = "using ${1:key} = ${2:value};\n$0"
+"#,
+        )
+        .unwrap();
+        let templates = &config.editor.custom_templates["cpp"];
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].prefix.as_slice(), ["cc", "c"]);
+        assert_eq!(templates[0].description, "Competitive programming template");
+
+        let definitions = custom_definitions_from(templates);
+        assert_eq!(definitions.len(), 1);
+        // The shortest prefix is the menu label, like friendly-snippets.
+        assert_eq!(definitions[0].prefixes, ["c", "cc"]);
+    }
+
+    #[test]
+    fn custom_template_placeholders_walk_in_order() {
+        let body = "using ${1:key} = ${2:value};\n\nint main() {\n  $0\n}\n";
+        let (rope, first_selection, rendered) = render_snippet(body, "cc");
+        assert_eq!(
+            rope.slice(first_selection.primary().from()..first_selection.primary().to())
+                .to_string(),
+            "key"
+        );
+
+        let mut active = ActiveSnippet::new(rendered).expect("custom template has tabstops");
+        let (second, last) = active.next_tabstop(&first_selection);
+        assert!(!last);
+        assert_eq!(
+            rope.slice(second.primary().from()..second.primary().to())
+                .to_string(),
+            "value"
+        );
+
+        let (last_selection, last) = active.next_tabstop(&second);
+        assert!(last);
+        assert_eq!(
+            last_selection.primary().from(),
+            last_selection.primary().to()
+        );
+    }
+
+    #[test]
+    fn custom_templates_precede_vendor_and_dedupe_labels() {
+        let templates = vec![
+            CustomTemplate {
+                prefix: TemplatePrefix::One("for".into()),
+                body: "custom for ${1:item} $0".into(),
+                description: "override".into(),
+            },
+            CustomTemplate {
+                prefix: TemplatePrefix::Many(vec!["cc".into(), "c".into()]),
+                body: "custom cc $0".into(),
+                description: String::new(),
+            },
+        ];
+        let definitions = custom_definitions_from(&templates);
+        assert_eq!(definitions[0].prefixes, ["for"]);
+        assert_eq!(definitions[0].description, "override");
+        assert_eq!(definitions[1].prefixes, ["c", "cc"]);
+        assert_eq!(definitions[1].description, "Custom template");
     }
 
     #[test]

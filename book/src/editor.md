@@ -50,6 +50,7 @@
 | `preview-completion-insert` | Whether to apply completion item instantly when selected | `true` |
 | `completion-trigger-len` | The min-length of word under cursor to trigger autocompletion. Raise it if a slow language server is overwhelmed by per-keystroke requests. | `1` |
 | `completion-replace` | Whether to make completions always replace the entire word and not just the part before the cursor | `false` |
+| `custom-templates` | Custom snippet templates keyed by language name. Each entry has a `prefix`, `body` (snippet syntax: `${1:placeholder}`, `$0`), and optional `description`. See the snippet section below. | `{}` |
 | `auto-info` | Whether to display info boxes | `true` |
 | `true-color` | Whether to override automatic detection of terminal truecolor support in the event of a false negative | `false` |
 | `undercurl` | Whether to override automatic detection of terminal undercurl support in the event of a false negative | `false` |
@@ -365,6 +366,38 @@ replaces it, `Tab`/`S-Tab` walk placeholders, and repeated `$n` placeholders
 are mirrors that update together. The session ends when you Tab past the last
 placeholder or move the cursor outside the snippet. Auto-completion pauses
 while a snippet is active; manual completion still works.
+
+Custom templates are configured under `[editor.custom-templates]`, keyed by
+language name. They appear in the same completion menu and use the same
+placeholder engine:
+
+```toml
+[[editor.custom-templates.cpp]]
+prefix = "cc"
+description = "Competitive programming template"
+body = '''
+#include <bits/stdc++.h>
+
+using namespace std;
+using ${1:key} = ${2:value};
+
+#define fastio ios::sync_with_stdio(0); cin.tie(0); cout.tie(0)
+
+int main() {
+  fastio;
+
+  $0
+
+  return 0;
+}
+'''
+```
+
+`prefix` may be a string or a list; the shortest prefix is the menu label.
+Typing `c` lists matching entries and typing `cc` filters them. `${1:key}` and
+`${2:value}` are selected placeholders that are replaced when you type; `Tab`
+walks to the next one and `$0` is the final cursor position. Custom entries
+override vendored snippets with the same prefix.
 Ordered lists (`1. item`) keep their numbers but color the marker like the
 unordered bullet icons. Markdown enables soft wrap, so long prose lines and
 list items wrap to the view width.
