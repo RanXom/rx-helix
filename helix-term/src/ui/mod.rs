@@ -15,6 +15,7 @@ pub mod prompt;
 mod select;
 mod spinner;
 mod statusline;
+mod substitute;
 mod text;
 mod text_decorations;
 
@@ -32,6 +33,7 @@ pub use popup::Popup;
 pub use prompt::{Prompt, PromptEvent};
 pub use select::Select;
 pub use spinner::{ProgressSpinners, Spinner};
+pub use substitute::{substitute_all, Substitute, SubstituteSpec};
 pub use text::Text;
 
 use helix_view::{view::Jump, Editor};
