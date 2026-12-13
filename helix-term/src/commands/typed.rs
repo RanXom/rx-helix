@@ -137,6 +137,82 @@ fn force_quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
     Ok(())
 }
 
+fn substitute(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+
+    let Some(expression) = args.first() else {
+        // `:x` with no expression is handled as `:exit` before we get here.
+        return Ok(());
+    };
+    let spec = ui::SubstituteSpec::parse(expression)?;
+    let pattern = spec.pattern.clone();
+    let view_id = view!(cx.editor).id;
+    let doc_id = doc!(cx.editor).id();
+
+    let config = cx.editor.config();
+    let case_insensitive = if spec.ignore_case {
+        true
+    } else if spec.match_case {
+        false
+    } else if config.search.smart_case {
+        !pattern.chars().any(char::is_uppercase)
+    } else {
+        false
+    };
+    let is_crlf = doc!(cx.editor).line_ending == LineEnding::Crlf;
+    let regex = rope::RegexBuilder::new()
+        .syntax(
+            rope::Config::new()
+                .case_insensitive(case_insensitive)
+                .multi_line(true)
+                .crlf(is_crlf),
+        )
+        .build(&pattern)
+        .map_err(|err| anyhow!("invalid regex '{pattern}': {err}"))?;
+
+    if spec.confirm {
+        cx.editor.mode = Mode::Normal;
+        let Some(component) = ui::Substitute::new(cx.editor, doc_id, view_id, regex, spec) else {
+            bail!("pattern not found: {pattern}");
+        };
+
+        // The command prompt layer is still on top while we run; push the
+        // confirmation layer once the event loop has popped it.
+        cx.jobs.callback(async move {
+            Ok(job::Callback::EditorCompositor(Box::new(
+                move |_editor, compositor| {
+                    compositor.push(Box::new(component));
+                },
+            )))
+        });
+        return Ok(());
+    }
+
+    let count = {
+        let doc = doc_mut!(cx.editor, &doc_id);
+        ui::substitute_all(doc, view_id, &regex, &spec.replacement, spec.global)
+    };
+    if count == 0 {
+        bail!("pattern not found: {pattern}");
+    }
+
+    let scrolloff = cx.editor.config().scrolloff;
+    {
+        let doc = doc_mut!(cx.editor, &doc_id);
+        let view = view_mut!(cx.editor, view_id);
+        doc.append_changes_to_history(view);
+        view.ensure_cursor_in_view(doc, scrolloff);
+    }
+    cx.editor.set_status(format!(
+        "{count} substitution{}",
+        if count == 1 { "" } else { "s" }
+    ));
+
+    Ok(())
+}
+
 fn open(cx: &mut compositor::Context, args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());
@@ -3028,13 +3104,25 @@ const WRITE_NO_CODE_ACTIONS_FLAG: Flag = Flag {
 pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "exit",
-        aliases: &["x", "xit"],
+        aliases: &["xit"],
         doc: "Write changes to disk if the buffer is modified and then quit. Accepts an optional path (:exit some/path.txt).",
         fun: exit,
         completer: CommandCompleter::positional(&[completers::filename]),
         signature: Signature {
             positionals: (0, Some(1)),
             flags: &[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG],
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
+        name: "x",
+        aliases: &["substitute"],
+        doc: "Substitute regex matches, Vim's :s/old/new/gc written as x/old/new/gc (or :substitute /old/new/gc). Flags: g replaces every match (otherwise the first match of each line), c confirms each replacement with y/n/a/q/l (a replaces the rest, q quits, l replaces the current match and stops), i/I force case-insensitive/case-sensitive matching. Written with a space or no argument, `:x` keeps its meaning of write-if-modified and quit.",
+        fun: substitute,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(1)),
+            raw_after: Some(0),
             ..Signature::DEFAULT
         },
     },
@@ -4299,11 +4387,37 @@ fn execute_command_line(
         return execute_command(cx, cmd, command, event);
     }
 
+    // `x` doubles as the substitute command and as `:xit`. Written with a
+    // space (or alone) it keeps the write-and-quit meaning and its signature;
+    // only the attached form `x/old/new/gc` is a substitution.
+    if command == "x" {
+        let cmd = TYPABLE_COMMAND_MAP.get("exit").unwrap();
+        return execute_command(cx, cmd, rest, event);
+    }
+
     match typed::TYPABLE_COMMAND_MAP.get(command) {
         Some(cmd) => execute_command(cx, cmd, rest, event),
+        // Vim spells substitute as `:s/old/new/g` with no space after the
+        // command. Support that for `:x/old/new/g` too: when the whole line is
+        // not a known command, try splitting right after `x`.
+        None if allow_attached_substitute(command) => {
+            let cmd = TYPABLE_COMMAND_MAP.get("x").unwrap();
+            execute_command(cx, cmd, &input[1..], event)
+        }
         None if event == PromptEvent::Validate => Err(anyhow!("no such command: '{command}'")),
         None => Ok(()),
     }
+}
+
+/// Whether `command` looks like `x/old/new/g`, i.e. the `x` command with its
+/// expression attached instead of separated by whitespace.
+fn allow_attached_substitute(command: &str) -> bool {
+    let Some(rest) = command.strip_prefix('x') else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_some_and(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
 }
 
 pub(super) fn execute_command(
