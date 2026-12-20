@@ -812,7 +812,7 @@ Options for soft wrapping lines that exceed the view width:
 | Key                  | Description                                                  | Default |
 | ---                  | ---                                                          | ---     |
 | `enable`             | Whether soft wrapping is enabled.                            | `false` |
-| `max-wrap`           | Maximum free space left at the end of the line.              | `20`    |
+| `max-wrap`           | Maximum free space left at the end of the line before a word is split instead of moved; limited to the viewport width. Set it to the viewport width to keep whole words together. | `20`    |
 | `max-indent-retain`  | Maximum indentation to carry over when soft wrapping a line. | `40`    |
 | `wrap-indicator`     | Text inserted before soft wrapped lines, highlighted with `ui.virtual.wrap` | `"↪ "`    |
 | `wrap-at-text-width` | Soft wrap at `text-width` instead of using the full viewport size. | `false` |
@@ -826,6 +826,12 @@ max-wrap = 25 # increase value to reduce forced mid-word wrapping
 max-indent-retain = 0
 wrap-indicator = ""  # set wrap-indicator to "" to hide it
 ```
+
+Wrapping happens at whitespace boundaries, so words, paths, and quoted strings
+are not split at punctuation. A word that does not fit at the end of a line is
+moved to the next line intact when it fits there. TypeScript and TSX enable
+soft wrap with `max-wrap = 1000` (effectively the viewport width), so long
+inlay-hint lines wrap at word boundaries instead of running off screen.
 
 ### `[editor.smart-tab]` Section
 

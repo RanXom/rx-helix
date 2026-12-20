@@ -510,6 +510,23 @@ Each image is scaled to at most 50% of the window height and re-placed as you
 scroll. Only the focused view is drawn and images are hidden while a
 picker/prompt/menu covers the editor.
 
+## Soft wrapping
+
+Soft wrap breaks lines only at whitespace boundaries. Paths, quoted strings,
+and other punctuation stay attached to their word instead of being split in
+the middle. A word that doesn't fit at the end of a line moves to the next
+line intact when it fits there; only words wider than a line are split. The
+`soft-wrap.max-wrap` setting limits how much free space may be left before a
+word is split and is capped to the viewport width.
+
+TypeScript and TSX enable soft wrap with `max-wrap = 1000` (effectively the
+viewport width). This also wraps long LSP inlay hints (the grey inferred
+type/parameter text) at word boundaries instead of letting them stretch the
+line off screen. Inlay hints are inferred types and parameter names supplied
+by the language server; they can be turned off with
+`[editor.lsp] display-inlay-hints = false` or tuned per language through the
+TypeScript `inlayHints` settings.
+
 ## Spell checking
 
 Markdown, plain text and similar prose files are spell checked automatically

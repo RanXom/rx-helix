@@ -1045,6 +1045,7 @@ roots = [ "package.json", "tsconfig.json" ]
 comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
+soft-wrap = { enable = true, max-wrap = 1000 }
 indent = { tab-width = 2, unit = "  " }
 
 [[grammar]]
@@ -1078,6 +1079,7 @@ roots = [ "package.json", "tsconfig.json" ]
 comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
+soft-wrap = { enable = true, max-wrap = 1000 }
 indent = { tab-width = 2, unit = "  " }
 
 [[grammar]]
