@@ -267,6 +267,7 @@ struct MarkdownCache {
     text: helix_core::Rope,
     lines: Vec<LineMeta>,
     states: Vec<LineState>,
+    tab_width: usize,
 }
 
 fn markdown_cache() -> &'static Mutex<HashMap<DocumentId, MarkdownCache>> {
@@ -281,18 +282,30 @@ fn visible_line_meta(
     end_line: usize,
 ) -> Vec<LineMeta> {
     let version = doc.version();
+    let tab_width = doc.tab_width().max(1);
     let mut cache = markdown_cache().lock().unwrap();
     let entry = cache.entry(doc.id()).or_insert_with(|| {
         let mut state = LineState::default();
-        let (lines, states) = build_line_meta_range(text, 0, text.len_lines(), &mut state);
+        let (lines, states) =
+            build_line_meta_range(text, 0, text.len_lines(), &mut state, tab_width);
         MarkdownCache {
             version,
             text: doc.text().clone(),
             lines,
             states,
+            tab_width,
         }
     });
-    if entry.version != version {
+    if entry.tab_width != tab_width {
+        let mut state = LineState::default();
+        let (lines, states) =
+            build_line_meta_range(text, 0, text.len_lines(), &mut state, tab_width);
+        entry.version = version;
+        entry.tab_width = tab_width;
+        entry.text = doc.text().clone();
+        entry.lines = lines;
+        entry.states = states;
+    } else if entry.version != version {
         entry.version = version;
         update_line_meta(entry, text);
     }
@@ -336,7 +349,11 @@ fn update_line_meta(cache: &mut MarkdownCache, text: helix_core::RopeSlice) {
     let mut line = prefix;
     while line < new_suffix {
         let raw = text.line(line).to_string();
-        let meta = parse_markdown_line(raw.trim_end_matches(['\r', '\n']), &mut state);
+        let meta = parse_markdown_line(
+            raw.trim_end_matches(['\r', '\n']),
+            &mut state,
+            cache.tab_width,
+        );
         lines.push(meta);
         states.push(state.clone());
         line += 1;
@@ -351,7 +368,11 @@ fn update_line_meta(cache: &mut MarkdownCache, text: helix_core::RopeSlice) {
     } else {
         while line < text.len_lines() {
             let raw = text.line(line).to_string();
-            let meta = parse_markdown_line(raw.trim_end_matches(['\r', '\n']), &mut state);
+            let meta = parse_markdown_line(
+                raw.trim_end_matches(['\r', '\n']),
+                &mut state,
+                cache.tab_width,
+            );
             lines.push(meta);
             states.push(state.clone());
             line += 1;
@@ -366,7 +387,7 @@ fn update_line_meta(cache: &mut MarkdownCache, text: helix_core::RopeSlice) {
 #[cfg(test)]
 fn build_line_meta(text: helix_core::RopeSlice) -> Vec<LineMeta> {
     let mut state = LineState::default();
-    build_line_meta_range(text, 0, text.len_lines(), &mut state).0
+    build_line_meta_range(text, 0, text.len_lines(), &mut state, 2).0
 }
 
 fn build_line_meta_range(
@@ -374,21 +395,31 @@ fn build_line_meta_range(
     start_line: usize,
     end_line: usize,
     state: &mut LineState,
+    tab_width: usize,
 ) -> (Vec<LineMeta>, Vec<LineState>) {
     let mut lines = Vec::with_capacity(end_line.saturating_sub(start_line));
     let mut states = Vec::with_capacity(end_line.saturating_sub(start_line));
     for line_idx in start_line..end_line {
         let raw = text.line(line_idx).to_string();
-        let meta = parse_markdown_line(raw.trim_end_matches(['\r', '\n']), state);
+        let meta = parse_markdown_line(raw.trim_end_matches(['\r', '\n']), state, tab_width);
         lines.push(meta);
         states.push(state.clone());
     }
     (lines, states)
 }
 
-fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
+/// Character index of the first non-indentation character. Tabs count as
+/// indentation just like spaces so tab-indented lists and quotes render.
+fn leading_indent(chars: &[char]) -> usize {
+    chars
+        .iter()
+        .take_while(|ch| matches!(ch, ' ' | '\t'))
+        .count()
+}
+
+fn parse_markdown_line(line: &str, state: &mut LineState, tab_width: usize) -> LineMeta {
     let chars: Vec<char> = line.chars().collect();
-    let indent = chars.iter().take_while(|ch| **ch == ' ').count();
+    let indent = leading_indent(&chars);
     let mut line_meta = LineMeta {
         in_code: state.in_code,
         ..Default::default()
@@ -410,7 +441,7 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
     let mut content_indent = indent;
     if indent < chars.len() && chars[indent] == '>' {
         let mut cursor = indent + 1;
-        while chars.get(cursor) == Some(&' ') {
+        while matches!(chars.get(cursor), Some(' ' | '\t')) {
             cursor += 1;
         }
         if let Some((_, _, style)) = parse_callout(&chars, cursor) {
@@ -426,10 +457,11 @@ fn parse_markdown_line(line: &str, state: &mut LineState) -> LineMeta {
     let unordered = content_indent < chars.len()
         && matches!(chars[content_indent], '-' | '*' | '+')
         && chars.get(content_indent + 1) == Some(&' ');
+    let list_indent = display_col(&chars, content_indent, tab_width);
     if task_list(&chars, content_indent).is_some() {
-        update_list_indent(&mut state.list_indents, content_indent);
+        update_list_indent(&mut state.list_indents, list_indent);
     } else if unordered || ordered_list_marker(&chars, content_indent).is_some() {
-        line_meta.list_level = Some(update_list_indent(&mut state.list_indents, content_indent));
+        line_meta.list_level = Some(update_list_indent(&mut state.list_indents, list_indent));
     }
 
     line_meta
@@ -564,7 +596,7 @@ impl MarkdownRender {
             let raw = text.line(line_idx).to_string();
             let line = raw.trim_end_matches(['\r', '\n']);
             let chars: Vec<char> = line.chars().collect();
-            let mut indent = chars.iter().take_while(|ch| **ch == ' ').count();
+            let mut indent = leading_indent(&chars);
             let visible = true;
 
             if let Some(fence) = meta.in_code {
@@ -616,8 +648,13 @@ impl MarkdownRender {
                 ) {
                     render.hidden_lines.insert(line_idx);
                 } else if visible {
-                    let text = (!language.is_empty())
-                        .then(|| (indent, format!("󰅩 {language}"), code_info_style));
+                    let text = (!language.is_empty()).then(|| {
+                        (
+                            display_col(&chars, indent, tab_width),
+                            format!("󰅩 {language}"),
+                            code_info_style,
+                        )
+                    });
                     render.lines.insert(
                         line_idx,
                         LineRender {
@@ -739,7 +776,7 @@ impl MarkdownRender {
                 while chars.get(cursor) == Some(&'>') {
                     markers.push(cursor);
                     cursor += 1;
-                    while chars.get(cursor) == Some(&' ') {
+                    while matches!(chars.get(cursor), Some(' ' | '\t')) {
                         cursor += 1;
                     }
                 }
@@ -2027,7 +2064,7 @@ fn detect_callout_bodies(
         let raw = text.line(index).to_string();
         let line = raw.trim_end_matches(['\r', '\n']);
         let chars: Vec<char> = line.chars().collect();
-        let indent = chars.iter().take_while(|ch| **ch == ' ').count();
+        let indent = leading_indent(&chars);
         if indent < chars.len() && chars[indent] == '>' {
             let mut cursor = indent + 1;
             if chars.get(cursor) == Some(&' ') {
@@ -2668,6 +2705,20 @@ mod tests {
     }
 
     #[test]
+    fn tab_indented_lists_track_nesting() {
+        use helix_core::Rope;
+        let line: Vec<char> = "\t- nested".chars().collect();
+        assert_eq!(leading_indent(&line), 1);
+
+        let text = Rope::from("- top\n\t- nested\n\t\t- deeper\n- top again\n");
+        let meta = build_line_meta(text.slice(..));
+        assert_eq!(meta[0].list_level, Some(1));
+        assert_eq!(meta[1].list_level, Some(2));
+        assert_eq!(meta[2].list_level, Some(3));
+        assert_eq!(meta[3].list_level, Some(1));
+    }
+
+    #[test]
     fn tracks_list_nesting() {
         let mut stack = Vec::new();
         assert_eq!(update_list_indent(&mut stack, 0), 1);
@@ -3063,12 +3114,13 @@ mod tests {
         fn cache_for(text: &Rope) -> MarkdownCache {
             let mut state = LineState::default();
             let (lines, states) =
-                build_line_meta_range(text.slice(..), 0, text.len_lines(), &mut state);
+                build_line_meta_range(text.slice(..), 0, text.len_lines(), &mut state, 2);
             MarkdownCache {
                 version: 0,
                 text: text.clone(),
                 lines,
                 states,
+                tab_width: 2,
             }
         }
 
