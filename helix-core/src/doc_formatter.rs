@@ -137,7 +137,10 @@ impl<'a> GraphemeWithSource<'a> {
     }
 
     fn is_word_boundary(&self) -> bool {
-        self.grapheme.is_word_boundary()
+        // Soft wrap at whitespace only. `Grapheme::is_word_boundary` also
+        // returns true for punctuation, which split strings and paths like
+        // `"/google"` into `"/` and `google"` at line ends.
+        self.grapheme.is_whitespace()
     }
 }
 
@@ -365,6 +368,10 @@ impl<'t> DocumentFormatter<'t> {
         self.word_buf.clear();
         let mut word_width = 0;
         let mut word_chars = 0;
+        // Whether the current word has already been moved to a continuation
+        // line. Such a word must be split at the line edge if it still does not
+        // fit, instead of being moved to yet another line.
+        let mut wrapped = false;
 
         if self.exhausted {
             return;
@@ -373,7 +380,10 @@ impl<'t> DocumentFormatter<'t> {
         loop {
             let mut col = self.visual_pos.col + word_width;
             let char_pos = self.char_pos + word_chars;
-            match col.cmp(&(self.text_fmt.viewport_width as usize)) {
+            let viewport_width = self.text_fmt.viewport_width as usize;
+            let at_line_start =
+                self.visual_pos.col == 0 || self.indent_level == Some(self.visual_pos.col);
+            match col.cmp(&viewport_width) {
                 // The EOF char and newline chars are always selectable in helix. That means
                 // that wrapping happens "too-early" if a word fits a line perfectly. This
                 // is intentional so that all selectable graphemes are always visible (and
@@ -390,6 +400,17 @@ impl<'t> DocumentFormatter<'t> {
                             .peek_grapheme(col, char_pos)
                             .is_some_and(|grapheme| grapheme.is_newline() || grapheme.is_eof()) => {
                 }
+                // The word already starts at the beginning of a line (or has
+                // already been moved to a continuation line) and still doesn't
+                // fit. Keep the part that fits on this line and split the word.
+                Ordering::Equal | Ordering::Greater
+                    if (wrapped || at_line_start) && !self.word_buf.is_empty() =>
+                {
+                    if col > viewport_width && self.word_buf.len() > 1 {
+                        self.peeked_grapheme = self.word_buf.pop();
+                    }
+                    return;
+                }
                 Ordering::Equal if word_width > self.text_fmt.max_wrap as usize => return,
                 // Splitting off the word's only grapheme would leave nothing to yield and
                 // end the iterator, so wrap the word instead.
@@ -401,6 +422,7 @@ impl<'t> DocumentFormatter<'t> {
                 }
                 Ordering::Equal | Ordering::Greater => {
                     word_width = self.wrap_word();
+                    wrapped = true;
                     col = self.visual_pos.col + word_width;
                 }
                 Ordering::Less => (),

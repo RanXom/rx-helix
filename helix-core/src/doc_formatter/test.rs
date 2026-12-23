@@ -127,6 +127,31 @@ fn long_word_softwrap() {
     );
 }
 
+fn softwrap_text_with_max_wrap(text: &str, max_wrap: u16) -> String {
+    let mut text_fmt = TextFormat::new_test(true);
+    text_fmt.max_wrap = max_wrap;
+    let annotations = TextAnnotations::default();
+    let result = DocumentFormatter::new_at_prev_checkpoint(text.into(), &text_fmt, &annotations, 0)
+        .collect_to_str();
+    result
+}
+
+#[test]
+fn softwrap_moves_whole_words_at_whitespace() {
+    // Punctuation (quotes, slashes) is part of the word and must not cause
+    // a break inside `"/google"`.
+    assert_eq!(
+        softwrap_text_with_max_wrap("abcdefghijkl \"/google\"", 17),
+        "abcdefghijkl \n.\"/google\" "
+    );
+    // A word that does not fit at the end of a line is moved intact when it
+    // fits on the next line.
+    assert_eq!(
+        softwrap_text_with_max_wrap("xxxx1xxx 2xxxx3xxxx4", 17),
+        "xxxx1xxx \n.2xxxx3xxxx4 "
+    );
+}
+
 #[test]
 fn softwrap_multichar_grapheme() {
     assert_eq!(

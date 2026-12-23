@@ -581,10 +581,11 @@ pub struct SoftWrap {
     // By default the option is None so that the language config falls back to the global config unless explicitly set.
     pub enable: Option<bool>,
     /// Maximum space left free at the end of the line.
-    /// This space is used to wrap text at word boundaries. If that is not possible within this limit
-    /// the word is simply split at the end of the line.
+    /// Words that fit within this limit are moved intact to the next line; longer
+    /// words are split at the line edge. Set this to the viewport width (or more)
+    /// to always move whole words to the next line when they fit.
     ///
-    /// This is automatically hard-limited to a quarter of the viewport to ensure correct display on small views.
+    /// This is automatically hard-limited to the viewport width.
     ///
     /// Default to 20
     pub max_wrap: Option<u16>,
