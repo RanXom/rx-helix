@@ -27,12 +27,18 @@ all driven by plain `config.toml`, with no plugins or package manager.
   modified dot.
 - **Themed pickers** — Telescope/mini.pick-style roles, centered Quick Switch
   titles, colored directory prefixes, and live theme reloads.
-- **Markdown workspace** — rendered headings, callouts, tables, inline code
-  backgrounds, inline images (Kitty graphics or sixel), wiki links, and
-  Hunspell spell checking.
+- **Markdown workspace** — rendered headings, nested and ordered lists,
+  callouts, wrapped tables, inline code backgrounds, inline images (Kitty
+  graphics or sixel), wiki links, whitespace word wrap, and Hunspell spell
+  checking.
 - **Snippet completion** — the full friendly-snippets library for every
   language, with placeholders, mirrors, and `Tab`/`S-Tab` navigation that match
-  a Neovim blink.cmp + LuaSnip setup.
+  a Neovim blink.cmp + LuaSnip setup, plus per-language custom templates.
+- **Man pages** — `:man`, `man_page` (`<space>K`), and `man_picker`
+  (`<space>M`) open read-only, color-coded pages that reflow to the view width.
+- **Substitution** — Vim-style `x/old/new/gc` (and `:substitute`) with
+  `g`/`c`/`i`/`I` flags, highlighted matches, and a single undo step for
+  confirmations.
 - **Syntax on by default** — 300+ Tree-sitter grammars built into the install,
   with a generic `.conf` fallback and targeted nginx/systemd/hyprlang/bitbake,
   tmux, and fontconfig detection.
@@ -120,7 +126,13 @@ buffer overlays, so the file text is unchanged.
 
 - Callouts use `markup.callout.*` colors and never inherit diagnostic underlines.
 - Tables render inline code, emphasis, strong text, strikethrough, links, wiki
-  links, footnotes, and autolinks; a row stays rendered while the cursor is on it.
+  links, footnotes, and autolinks. Wide tables wrap cell text inside its own
+  column with aligned borders; edited rows show raw Markdown in insert mode so
+  the caret and snippet placeholders line up, while navigation keeps them
+  rendered.
+- Ordered lists keep their numbers and use `markup.list`; nested lists work with
+  spaces or tabs. Markdown enables soft wrap at whitespace boundaries so long
+  prose and list items wrap without splitting words, paths, or quoted strings.
 - Inline code backgrounds cover the whole span, not just the backticks.
 - `images = true` draws local markdown images inline using Kitty graphics or
   sixel (`[editor.markdown] image-protocol = "auto" | "kitty" | "sixel" |
@@ -141,6 +153,37 @@ when you Tab past the last placeholder or move the cursor outside the snippet,
 and auto-completion pauses while a snippet is active so `Tab` navigates
 placeholders. Markdown adds tables from `2x1table` through `7x7table`, extra
 callouts, underline/highlight, and C++ gets a `gfor` loop with editable parts.
+
+Custom templates live under `[[editor.custom-templates.<language>]]` with a
+`prefix`, `body` using `${1:placeholder}` and `$0` tabstops, and an optional
+`description`. They appear beside friendly-snippets entries and can override
+vendored prefixes.
+
+### Man pages
+
+`:man <page>` renders a man page in the current view as a strict read-only
+buffer (`man/<page>.txt`), colorizing headings, option flags, list bullets,
+and URLs. `man_page` (bound to `<space>K` in the sample config) prefills the
+prompt with the word under the cursor, and `man_picker` (`<space>M`) searches
+`man -k .`. Pages re-render at the current view width so prose wraps and
+tables keep aligned borders.
+
+### Substitution
+
+`x/old/new/gc` and `:substitute /old/new/gc` implement Vim-style substitution:
+`g` replaces every match (otherwise the first per line), `c` confirms each
+replacement (`y`/`n`/`a`/`l`/`q`), and `i`/`I` override case matching.
+Confirmations highlight pending matches using the visual selection palette,
+accumulate as one undo step, and support `&`, `\1`–`\9`, `$1`, `${name}`,
+`$$`, and custom delimiters. `:x`, `:x path`, `:xit`, and `:x!` keep their
+write/quit meanings.
+
+### Soft wrapping
+
+Soft wrap breaks only at whitespace, so words, paths, and quoted strings stay
+intact; words wider than a line are split only as a last resort. TypeScript
+and TSX enable soft wrap so long lines with LSP inlay hints wrap at word
+boundaries.
 
 ### Syntax highlighting
 
