@@ -452,6 +452,69 @@ async fn test_write_auto_format_fails_still_writes() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_write_auto_format_before_save() -> anyhow::Result<()> {
+    async fn assert_command_formats(command: &str, should_exit: bool) -> anyhow::Result<()> {
+        let mut file = tempfile::Builder::new().suffix(".rs").tempfile()?;
+
+        let lang_conf = indoc! {r#"
+                [[language]]
+                name = "rust"
+                formatter = { command = "bash", args = [ "-c", "tr a-z A-Z" ] }
+                auto-format = true
+            "#};
+
+        let mut app = helpers::AppBuilder::new()
+            .with_file(file.path(), None)
+            .with_input_text("#[l|]#et foo = 0;\n")
+            .with_lang_loader(helpers::test_syntax_loader(Some(lang_conf.into())))
+            .build()?;
+
+        let keys = format!(":{command}<ret>");
+        test_key_sequence(&mut app, Some(&keys), None, should_exit).await?;
+
+        helpers::assert_file_has_content(&mut file, "LET FOO = 0;\n")?;
+        Ok(())
+    }
+
+    for command in ["w", "w!", "wa", "wa!", "wall", "wall!", "wbc", "wbc!"] {
+        assert_command_formats(command, false).await?;
+    }
+
+    for command in [
+        "wq", "wq!", "wqa", "wqa!", "wqall", "wqall!", "xa", "xa!", "xall", "xall!", "x", "x!",
+        "xit", "xit!",
+    ] {
+        assert_command_formats(command, true).await?;
+    }
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_write_no_format_flag_skips_auto_format() -> anyhow::Result<()> {
+    let mut file = tempfile::Builder::new().suffix(".rs").tempfile()?;
+
+    let lang_conf = indoc! {r#"
+            [[language]]
+            name = "rust"
+            formatter = { command = "bash", args = [ "-c", "tr a-z A-Z" ] }
+            auto-format = true
+        "#};
+
+    let mut app = helpers::AppBuilder::new()
+        .with_file(file.path(), None)
+        .with_input_text("#[l|]#et foo = 0;\n")
+        .with_lang_loader(helpers::test_syntax_loader(Some(lang_conf.into())))
+        .build()?;
+
+    test_key_sequence(&mut app, Some(":w --no-format<ret>"), None, false).await?;
+
+    helpers::assert_file_has_content(&mut file, "let foo = 0;\n")?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_write_quit_auto_format_exits_after_format() -> anyhow::Result<()> {
     let mut file = tempfile::Builder::new().suffix(".rs").tempfile()?;
 
