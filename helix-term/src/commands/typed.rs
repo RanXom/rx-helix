@@ -3396,7 +3396,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     },
     TypableCommand {
         name: "write-all",
-        aliases: &["wa"],
+        aliases: &["wa", "wall"],
         doc: "Write changes from all buffers to disk.",
         fun: write_all,
         completer: CommandCompleter::none(),
@@ -3408,7 +3408,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     },
     TypableCommand {
         name: "write-all!",
-        aliases: &["wa!"],
+        aliases: &["wa!", "wall!"],
         doc: "Forcefully write changes from all buffers to disk creating necessary subdirectories.",
         fun: force_write_all,
         completer: CommandCompleter::none(),
@@ -3420,7 +3420,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     },
     TypableCommand {
         name: "write-quit-all",
-        aliases: &["wqa", "xa"],
+        aliases: &["wqa", "xa", "wqall", "xall"],
         doc: "Write changes from all buffers to disk and close all views.",
         fun: write_all_quit,
         completer: CommandCompleter::none(),
@@ -3432,7 +3432,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     },
     TypableCommand {
         name: "write-quit-all!",
-        aliases: &["wqa!", "xa!"],
+        aliases: &["wqa!", "xa!", "wqall!", "xall!"],
         doc: "Forcefully write changes from all buffers to disk, creating necessary subdirectories, and close all views (ignoring unsaved changes).",
         fun: force_write_all_quit,
         completer: CommandCompleter::none(),

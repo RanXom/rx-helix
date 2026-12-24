@@ -64,3 +64,44 @@ pub fn user_lang_loader(trust: &WorkspaceTrust) -> Result<Loader, LanguageLoader
     })?;
     Loader::new(config).map_err(LanguageLoaderError::LoaderError)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_languages_auto_format_with_prettierd() {
+        let config = default_lang_config();
+        for name in [
+            "javascript",
+            "jsx",
+            "typescript",
+            "tsx",
+            "json",
+            "jsonc",
+            "json5",
+            "css",
+            "scss",
+            "less",
+            "html",
+            "yaml",
+        ] {
+            let lang = config
+                .language
+                .iter()
+                .find(|lang| lang.language_id == name)
+                .unwrap_or_else(|| panic!("missing built-in language config for {name}"));
+            assert!(lang.auto_format, "{name} should enable auto-format");
+            let formatter = lang
+                .formatter
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} should configure a formatter"));
+            assert_eq!(formatter.command, "prettierd", "{name} formatter command");
+            assert_eq!(
+                formatter.args,
+                vec!["%{file_path_absolute}".to_string()],
+                "{name} formatter args"
+            );
+        }
+    }
+}

@@ -39,6 +39,10 @@ all driven by plain `config.toml`, with no plugins or package manager.
 - **Substitution** — Vim-style `x/old/new/gc` (and `:substitute`) with
   `g`/`c`/`i`/`I` flags, highlighted matches, and a single undo step for
   confirmations.
+- **Format on save** — Prettier (`prettierd`) formats JavaScript, TypeScript,
+  JSX/TSX, JSON/JSONC/JSON5, CSS/SCSS/Less, HTML, and YAML on every write
+  (`:w`, `:wq`, `:wa`, `:wqa`, ...), falling back to language-server formatting;
+  Markdown is left untouched.
 - **Syntax on by default** — 300+ Tree-sitter grammars built into the install,
   with a generic `.conf` fallback and targeted nginx/systemd/hyprlang/bitbake,
   tmux, and fontconfig detection.
@@ -177,6 +181,23 @@ Confirmations highlight pending matches using the visual selection palette,
 accumulate as one undo step, and support `&`, `\1`–`\9`, `$1`, `${name}`,
 `$$`, and custom delimiters. `:x`, `:x path`, `:xit`, and `:x!` keep their
 write/quit meanings.
+
+### Formatting on save
+
+Every write command auto-formats through Prettier when `prettierd` is in
+`$PATH`: `:w`, `:w!`, `:wq`, `:wa`, `:wqa`, `:x`, and the Vim aliases `:wall`,
+`:wqall`, and `:xall`. Built-in languages using Prettier are JavaScript/JSX,
+TypeScript/TSX, JSON/JSONC/JSON5, CSS/SCSS/Less, HTML, and YAML. Prettier adds
+missing semicolons, removes stray/trailing commas where appropriate, and
+normalizes general code layout. When `prettierd` is unavailable, Helix falls
+back to a language server formatter. Markdown is skipped so Obsidian notes keep
+their hand-written line wrapping. Use `:w --no-format` to skip formatting for a
+single write.
+
+Install the daemon with your Node package manager, for example
+`npm install -g @fsouza/prettierd`, and override or disable the formatter per
+language in `~/.config/helix/languages.toml` as usual (`formatter = ...`,
+`auto-format = false`).
 
 ### Soft wrapping
 

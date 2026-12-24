@@ -645,6 +645,7 @@ file-types = [
   { glob = "*.tfstate.backup" }, # e.g. terraform.tfstate.backup
 ]
 language-servers = [ "vscode-json-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -668,6 +669,7 @@ comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 grammar = "json"
 language-servers = [ "vscode-json-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -689,6 +691,8 @@ injection-regex = "json5"
 file-types = ["json5"]
 language-servers = []
 comment-token = "//"
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
+auto-format = true
 indent = { tab-width = 4, unit = "    " }
 # https://json5.org
 
@@ -1002,6 +1006,8 @@ roots = [ "package.json", "jsconfig.json" ]
 comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
+auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
 [language.debugger]
@@ -1031,6 +1037,8 @@ roots = [ "package.json", "jsconfig.json" ]
 comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
+auto-format = true
 indent = { tab-width = 2, unit = "  " }
 grammar = "javascript"
 
@@ -1046,6 +1054,8 @@ comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
 soft-wrap = { enable = true, max-wrap = 1000 }
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
+auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
 [[grammar]]
@@ -1080,6 +1090,8 @@ comment-token = "//"
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "typescript-language-server" ]
 soft-wrap = { enable = true, max-wrap = 1000 }
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
+auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
 [[grammar]]
@@ -1093,6 +1105,7 @@ injection-regex = "css"
 file-types = ["css"]
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "vscode-css-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -1107,6 +1120,7 @@ injection-regex = "scss"
 file-types = ["scss"]
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "vscode-css-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -1121,6 +1135,7 @@ injection-regex = "less"
 file-types = ["less"]
 block-comment-tokens = { start = "/*", end = "*/" }
 language-servers = [ "vscode-css-language-server" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -1135,6 +1150,7 @@ injection-regex = "html"
 file-types = ["html", "htm", "shtml", "xhtml", "xht", "jsp", "asp", "aspx", "jshtm", "volt", "rhtml", "cshtml"]
 block-comment-tokens = { start = "<!--", end = "-->" }
 language-servers = [ "vscode-html-language-server", "superhtml" ]
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 indent = { tab-width = 2, unit = "  " }
 
@@ -1717,7 +1733,7 @@ comment-token = "#"
 indent = { tab-width = 2, unit = "  " }
 language-servers = [ "yaml-language-server", "ansible-language-server" ]
 injection-regex = "yml|yaml"
-formatter = { command = "yamlfmt", args = ['-'] }
+formatter = { command = "prettierd", args = ["%{file_path_absolute}"] }
 auto-format = true
 
 [[grammar]]
